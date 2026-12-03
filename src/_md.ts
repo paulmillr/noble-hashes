@@ -3,7 +3,17 @@
  * @module
  */
 import { setU64FromNum } from './_u64.ts';
-import { abytes, aexists, aoutput, createView, type Hash, type TArg, type TRet } from './utils.ts';
+import {
+  abool,
+  abytes,
+  aexists,
+  anumber,
+  aoutput,
+  createView,
+  type Hash,
+  type TArg,
+  type TRet,
+} from './utils.ts';
 
 /**
  * Shared 32-bit conditional boolean primitive reused by SHA-256, SHA-1, and MD5 `F`.
@@ -88,6 +98,10 @@ export abstract class HashMD<T extends HashMD<T>> implements Hash<T> {
   protected destroyed = false;
 
   constructor(blockLen: number, outputLen: number, padOffset: number, isLE: boolean) {
+    anumber(blockLen, 'blockLen');
+    anumber(outputLen, 'outputLen');
+    anumber(padOffset, 'padOffset');
+    abool(isLE, 'isLE');
     this.blockLen = blockLen;
     this.outputLen = outputLen;
     this.padOffset = padOffset;

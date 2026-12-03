@@ -40,6 +40,8 @@ export type Blake2Opts = {
   /** Optional personalization bytes. */
   personalization?: Uint8Array;
 };
+// Option keys read by the BLAKE2 constructors.
+const B2_KEYS = ['dkLen', 'key', 'salt', 'personalization'];
 
 // Same IV words as `SHA512_IV`, but endian-swapped into LE u32 low/high halves
 // for the BLAKE2b u64 helpers below.
@@ -274,7 +276,7 @@ export class _BLAKE2b extends _BLAKE2<_BLAKE2b> {
   private v7h = B2B_IV[15] | 0;
 
   constructor(opts: Blake2Opts = {}) {
-    opts = checkOpts({}, opts);
+    opts = checkOpts({}, opts, 'opts', B2_KEYS);
     const olen = opts.dkLen === undefined ? 64 : opts.dkLen;
     super(128, olen);
     checkBlake2Opts(olen, opts, 64, 16, 16);
@@ -539,7 +541,7 @@ export class _BLAKE2s extends _BLAKE2<_BLAKE2s> {
   private v7 = B2S_IV[7] | 0;
 
   constructor(opts: Blake2Opts = {}) {
-    opts = checkOpts({}, opts);
+    opts = checkOpts({}, opts, 'opts', B2_KEYS);
     const olen = opts.dkLen === undefined ? 32 : opts.dkLen;
     super(64, olen);
     checkBlake2Opts(olen, opts, 32, 8, 8);

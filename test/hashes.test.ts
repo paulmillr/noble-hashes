@@ -518,25 +518,16 @@ function init(variant = 'noble', platform = DEFAULT_PLATFORM, { describe, it } =
       it('digestInto matches fixed output contract', () => {
         const msg = utf8ToBytes('abc');
         const exp = hash.fn(msg);
-        throws(
-          () =>
-            hash
-              .obj()
-              .update(msg)
-              .digestInto(new Uint8Array(exp.length - 1)),
-          RangeError
-        );
-        throws(
-          () =>
-            hash
-              .obj()
-              .update(msg)
-              .digestInto('bad' as any),
-          TypeError
-        );
+        const instance = hash.obj().update(msg);
+        throws(() => instance.digestInto(new Uint8Array(exp.length - 1)), RangeError);
+        throws(() => instance.digestInto('bad' as any), TypeError);
         const exact = new Uint8Array(exp.length).fill(0xaa);
-        eql(hash.obj().update(msg).digestInto(exact), undefined);
+        eql(instance.digestInto(exact), undefined);
         eql(exact, exp);
+        throws(() => instance.update(msg));
+        throws(() => instance.digestInto(exact));
+        throws(() => instance.digest());
+        instance.destroy();
         const oversized = new Uint8Array(exp.length + 1).fill(0xaa);
         eql(hash.obj().update(msg).digestInto(oversized), undefined);
         eql(oversized.subarray(0, exp.length), exp);
@@ -547,10 +538,22 @@ function init(variant = 'noble', platform = DEFAULT_PLATFORM, { describe, it } =
           const msg = utf8ToBytes('abc');
           const tmp = hash.obj();
           if (tmp.canXOF) {
-            const exp = hash.obj().update(msg).xof(73);
-            const out = new Uint8Array(73).fill(0xaa);
-            hash.obj().update(msg).xofInto(out);
-            eql(out, exp);
+            const length = tmp.blockLen + 3;
+            const exp = hash.obj().update(msg).xof(length);
+            tmp.update(msg);
+            tmp.xof(0);
+            throws(() => tmp.update(msg));
+            throws(() => tmp.digest());
+            throws(() => tmp.digestInto(new Uint8Array(tmp.outputLen)));
+            eql(tmp.xof(1), exp.subarray(0, 1));
+            const copy = tmp.clone();
+            const out = new Uint8Array(length - 1).fill(0xaa);
+            tmp.xofInto(out);
+            eql(out, exp.subarray(1));
+            tmp.destroy();
+            throws(() => tmp.xof(0));
+            eql(copy.xof(out.length), out);
+            copy.destroy();
             return;
           }
           throws(() =>

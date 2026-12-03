@@ -15,8 +15,8 @@ import { split } from './_u64.ts';
 // prettier-ignore
 import {
   abool, abytes, aexists, anumber, aoutput,
-  checkOpts,
-  clean, createHasher,
+  checkOpts, _checkOutputLength,
+  clean, createHasher, _digestOutput,
   oidNist,
   swap32IfBE,
   u32,
@@ -286,8 +286,7 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     return this.writeInto(out);
   }
   xof(bytes: number): TRet<Uint8Array> {
-    anumber(bytes);
-    return this.xofInto(new Uint8Array(bytes));
+    return this.xofInto(new Uint8Array(_checkOutputLength(bytes, 'bytes')));
   }
   digestInto(out: TArg<Uint8Array>): void {
     aoutput(out, this);
@@ -297,9 +296,8 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     this.destroy();
   }
   digest(): TRet<Uint8Array> {
-    const out = new Uint8Array(this.outputLen);
-    this.digestInto(out);
-    return out as TRet<Uint8Array>;
+    aexists(this);
+    return _digestOutput(this);
   }
   destroy(): void {
     this.destroyed = true;
@@ -456,13 +454,13 @@ export const keccak_512: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 72, 64);
 
 /** Options for SHAKE XOF. */
 export type ShakeOpts = {
-  /** Desired number of output bytes. */
+  /** Desired output size. Allocating digest() calls require fewer than 2^29 bytes. */
   dkLen?: number;
 };
 
 const genShake = (suffix: number, blockLen: number, outputLen: number, info: TArg<HashInfo> = {}) =>
   createHasher<Keccak, ShakeOpts>((opts: ShakeOpts = {}) => {
-    opts = checkOpts({}, opts);
+    opts = checkOpts({}, opts, 'opts', ['dkLen']);
     return new Keccak(blockLen, suffix, opts.dkLen === undefined ? outputLen : opts.dkLen, true);
   }, info);
 

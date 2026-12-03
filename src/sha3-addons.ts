@@ -17,9 +17,11 @@ import {
   type CHash,
   type CHashXOF,
   checkOpts,
+  _checkOutputLength,
   clean,
   copyBytes,
   createHasher,
+  _hashOnce,
   randomBytes,
   type Hash,
   type HashXOF,
@@ -64,7 +66,7 @@ function rightEncode(n: number | bigint): TRet<Uint8Array> {
 
 // `dkLen` range validation is deferred to the downstream Keccak constructor.
 function chooseLen(opts: ShakeOpts, outputLen: number): number {
-  opts = checkOpts({}, opts);
+  opts = checkOpts({}, opts, 'opts', ['dkLen']);
   return opts.dkLen === undefined ? outputLen : opts.dkLen;
 }
 
@@ -110,7 +112,7 @@ function bytepadUpdate(h: TArg<Keccak>, ...chunks: TArg<Uint8Array[]>): TRet<Kec
 // Personalization
 function cshakePers(h: TArg<Keccak>, opts: TArg<cShakeOpts> = {}): TRet<Keccak> {
   const hash = h as TRet<Keccak>;
-  opts = checkOpts({}, opts);
+  opts = checkOpts({}, opts, 'opts', ['personalization', 'NISTfn']);
   if (opts.personalization === undefined && opts.NISTfn === undefined) return hash;
   // bytepad(encode_string(N) || encode_string(S), rate)
   const fn = opts.NISTfn === undefined ? EMPTY_BUFFER : kdfInputToBytes(opts.NISTfn);
@@ -152,6 +154,8 @@ export type ITupleHash = {
   outputLen: number;
   /** Input block size in bytes. */
   blockLen: number;
+  /** Each update absorbs one tuple element. */
+  readonly tupleMode: true;
   /** Whether `.create()` returns an XOF-capable instance. */
   canXOF: boolean;
 };
@@ -217,6 +221,7 @@ export class _KMAC extends Keccak implements HashXOF<_KMAC> {
     opts: cShakeOpts = {}
   ) {
     super(blockLen, 0x1f, outputLen, enableXOF);
+    opts = checkOpts({}, opts, 'opts', ['dkLen', 'personalization']);
     // Preload T = bytepad(encode_string("KMAC") || encode_string(S), rate); later updates append
     // newX = bytepad(encode_string(K), rate) || X and `finish()` appends right_encode(L or 0).
     cshakePers(this, { NISTfn: 'KMAC', personalization: opts.personalization });
@@ -255,7 +260,7 @@ function genKmac(blockLen: number, outputLen: number, xof = false): TRet<IKMAC> 
     key: TArg<Uint8Array>,
     message: TArg<Uint8Array>,
     opts?: TArg<cShakeOpts>
-  ): TRet<Uint8Array> => kmac.create(key, opts).update(message).digest();
+  ): TRet<Uint8Array> => _hashOnce(kmac.create(key, opts), message);
   kmac.create = (key: TArg<Uint8Array>, opts: TArg<cShakeOpts> = {}) =>
     new _KMAC(blockLen, chooseLen(opts, outputLen), xof, key, opts);
   // Same metadata + freeze as `createHasher()` wrappers, so duck-typed
@@ -370,6 +375,7 @@ export class _TupleHash extends Keccak implements HashXOF<_TupleHash> {
   private tupleMode = false;
   constructor(blockLen: number, outputLen: number, enableXOF: boolean, opts: cShakeOpts = {}) {
     super(blockLen, 0x1f, outputLen, enableXOF);
+    opts = checkOpts({}, opts, 'opts', ['dkLen', 'personalization']);
     cshakePers(this, { NISTfn: 'TupleHash', personalization: opts.personalization });
     this.tupleMode = true;
   }
@@ -404,17 +410,24 @@ function genTuple(blockLen: number, outputLen: number, xof = false): TRet<ITuple
   // One-shot XOF wrappers still use `.digest()` because `_TupleHash` stores
   // the requested output length in the state itself.
   const tuple = (messages: TArg<Uint8Array[]>, opts?: TArg<cShakeOpts>): TRet<Uint8Array> => {
-    const h = tuple.create(opts);
     if (!Array.isArray(messages)) throw new Error('expected array of messages');
-    for (const msg of messages) h.update(msg);
-    return h.digest();
+    const h = tuple.create(opts);
+    try {
+      // Reject an unusable dkLen before absorbing every tuple element.
+      _checkOutputLength(h.outputLen);
+      for (const msg of messages) h.update(msg);
+      return h.digest();
+    } catch (error) {
+      h.destroy();
+      throw error;
+    }
   };
   tuple.create = (opts: TArg<cShakeOpts> = {}) =>
     new _TupleHash(blockLen, chooseLen(opts, outputLen), xof, opts);
-  // Same metadata + freeze as `createHasher()` wrappers, so duck-typed
-  // consumers (e.g. `ahash()`) treat all wrappers alike.
+  // Keep the rate available to callers. HMAC and KDFs require byte-stream update semantics.
   tuple.outputLen = outputLen;
   tuple.blockLen = blockLen;
+  tuple.tupleMode = true as const;
   tuple.canXOF = xof;
   return Object.freeze(tuple) as TRet<ITupleHash>;
 }
@@ -499,6 +512,9 @@ export class _ParallelHash extends Keccak implements HashXOF<_ParallelHash> {
     opts: ParallelOpts = {}
   ) {
     super(blockLen, 0x1f, outputLen, enableXOF);
+    // Null-prototype copy: `personalization` / `blockLen` are read directly below, so omitted
+    // values must not fall through to Object.prototype pollution.
+    opts = checkOpts({}, opts, 'opts', ['dkLen', 'personalization', 'blockLen']);
     cshakePers(this, { NISTfn: 'ParallelHash', personalization: opts.personalization });
     this.leafCons = leafCons;
     let { blockLen: B = 8 } = opts;
@@ -602,7 +618,7 @@ function genPrl(
   xof = false
 ): TRet<CHashXOF<Keccak, ParallelOpts>> {
   const parallel = (message: TArg<Uint8Array>, opts?: TArg<ParallelOpts>): TRet<Uint8Array> =>
-    parallel.create(opts).update(message).digest();
+    _hashOnce(parallel.create(opts), message);
   parallel.create = (opts: TArg<ParallelOpts> = {}) =>
     new _ParallelHash(
       blockLen,
@@ -717,15 +733,15 @@ export type TurboshakeOpts = ShakeOpts & {
 
 const genTurbo = (blockLen: number, outputLen: number) =>
   createHasher<Keccak, TurboshakeOpts>((opts: TurboshakeOpts = {}) => {
-    opts = checkOpts({}, opts);
-    const D = opts.D === undefined ? 0x1f : opts.D;
+    opts = checkOpts({}, opts, 'opts', ['dkLen', 'D']);
+    const D = opts.D === undefined ? 0x1f : anumber(opts.D, 'D');
     // RFC 9861 §2.1 fixes the default `D = 0x1f`; §2.2 defines the 12-round
     // TurboSHAKE family selected here.
     if (!Number.isSafeInteger(D) || D < 0x01 || D > 0x7f)
-      throw new Error('"D" (domain separation byte) must be 0x01..0x7f, got: ' + D);
-    const dkLen = chooseLen(opts, outputLen);
+      throw new RangeError('"D" (domain separation byte) must be 0x01..0x7f, got: ' + D);
+    const dkLen = anumber(chooseLen(opts, outputLen), 'dkLen');
     // RFC 9861 §§2.1-2.2 define output length L as a positive integer.
-    if (dkLen < 1) throw new Error('"dkLen" must be >= 1');
+    if (dkLen < 1) throw new RangeError('"dkLen" must be >= 1');
     return new Keccak(blockLen, D, dkLen, true, 12);
   });
 
@@ -821,9 +837,9 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
     opts: KangarooOpts
   ) {
     super(blockLen, 0x07, outputLen, true, rounds);
-    opts = checkOpts({}, opts);
+    opts = checkOpts({}, opts, 'opts', ['dkLen', 'personalization']);
     // RFC 9861 §3 defines output length L as a positive integer.
-    if (outputLen < 1) throw new Error('"dkLen" must be >= 1');
+    if (outputLen < 1) throw new RangeError('"dkLen" must be >= 1');
     this.leafLen = leafLen;
     this.personalization =
       opts.personalization === undefined
@@ -1080,6 +1096,9 @@ export class _KeccakPRG extends Keccak implements PRG {
   }
   protected finish(): void {}
   digestInto(_out: TArg<Uint8Array>): void {
+    this.digest();
+  }
+  digest(): TRet<Uint8Array> {
     throw new Error('digest is not allowed, use .randomBytes() instead');
   }
   addEntropy(seed?: TArg<Uint8Array>): void {

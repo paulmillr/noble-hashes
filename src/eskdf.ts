@@ -8,7 +8,9 @@ import { scrypt as _scrypt } from './scrypt.ts';
 import { sha256 } from './sha2.ts';
 import {
   abytes,
+  anumber,
   bytesToHex,
+  checkOpts,
   clean,
   createView,
   hexToBytes,
@@ -110,10 +112,21 @@ export function deriveMainSeed(username: string, password: string): TRet<Uint8Ar
 
 type AccountID = number | string;
 
+function isValidUtf8(bytes: TArg<Uint8Array>): boolean {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  try {
+    decoder.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Converts protocol & accountId pair to HKDF params:
  * `info` is UTF-8 protocol bytes, numeric ids become 4-byte BE `salt`,
  * and string ids become UTF-8 `salt` bytes.
+ * String ids are limited to those which stay distinct after HMAC normalizes `salt` as its key.
  * Numeric and string account ids share the existing salt byte namespace;
  * changing this would require a new ESKDF encoding, so callers should use one account
  * id kind per application.
@@ -129,17 +142,27 @@ function getSaltInfo(protocol: string, accountId: AccountID = 0) {
   const allowsStr = /^(password\d{0,3}|ssh|tor|file)$/.test(protocol);
   let salt: Uint8Array; // Assigned below: either 4-byte BE account bytes or UTF-8 account bytes.
   if (typeof accountId === 'string') {
-    if (!allowsStr) throw new Error('accountId must be a number');
+    if (!allowsStr) throw new TypeError('accountId must be a number');
     if (!strHasLength(accountId, 1, 255))
-      throw new Error('accountId must be string of length 1..255');
+      throw new RangeError('accountId must be string of length 1..255');
+    // TextEncoder replaces lone surrogates. HMAC pads short keys with zero bytes.
+    if (/\p{Cs}/u.test(accountId) || accountId.endsWith('\0'))
+      throw new RangeError('accountId must be well-formed and must not end with NUL');
     salt = kdfInputToBytes(accountId);
-  } else if (Number.isSafeInteger(accountId)) {
-    if (accountId < 0 || accountId > Math.pow(2, 32) - 1) throw new Error('invalid accountId');
+    if (salt.length > sha256.blockLen) {
+      // HMAC already uses this digest as its key. Preserve the existing derivation unless
+      // the digest itself can encode a short string id (possibly after stripping NUL padding).
+      salt = sha256(salt);
+      if (isValidUtf8(salt)) throw new RangeError('accountId digest overlaps a UTF-8 accountId');
+    }
+  } else if (typeof accountId === 'number') {
+    if (!Number.isSafeInteger(accountId) || accountId < 0 || accountId > Math.pow(2, 32) - 1)
+      throw new RangeError('invalid accountId');
     // Convert to Big Endian Uint32
     salt = new Uint8Array(4);
     createView(salt).setUint32(0, accountId, false);
   } else {
-    throw new Error('accountId must be a number' + (allowsStr ? ' or string' : ''));
+    throw new TypeError('accountId must be a number' + (allowsStr ? ' or string' : ''));
   }
   const info = kdfInputToBytes(protocol);
   return { salt, info };
@@ -152,7 +175,8 @@ type KeyOpts = undefined | OptsLength | OptsMod;
 // Local modulus-size helper, not a general bigint-byte-length primitive:
 // `<= 128n` is rejected by ESKDF policy.
 function countBytes(num: bigint): number {
-  if (typeof num !== 'bigint' || num <= BigInt(128)) throw new Error('invalid number');
+  if (typeof num !== 'bigint') throw new TypeError('invalid number');
+  if (num <= BigInt(128)) throw new RangeError('invalid number');
   return Math.ceil(num.toString(2).length / 8);
 }
 
@@ -168,9 +192,9 @@ function getKeyLength(options: KeyOpts): number {
   if (hasLen && hasMod) throw new Error('cannot combine keyLength and modulus options');
   if (!hasLen && !hasMod) throw new Error('must have either keyLength or modulus option');
   // FIPS 186-5 Appendix A.3.1 / A.4.1 calls for at least 64 extra bits.
-  const l = hasMod ? countBytes(options.modulus) + 8 : options.keyLength;
+  const l = hasMod ? countBytes(options.modulus) + 8 : anumber(options.keyLength, 'keyLength');
   // HKDF-SHA256 ultimately caps output at 8160 bytes; values above that still fail in hkdf().
-  if (!(typeof l === 'number' && l >= 16 && l <= 8192)) throw new Error('invalid keyLength');
+  if (!(l >= 16 && l <= 8192)) throw new RangeError('invalid keyLength');
   return l;
 }
 
@@ -196,12 +220,14 @@ function modReduceKey(key: TArg<Uint8Array>, modulus: bigint): TRet<Uint8Array> 
 /** Not using classes because constructor cannot be async. */
 export interface ESKDF {
   /**
-   * Derives a child key. Child key will not be associated with any
-   * other child key because of properties of underlying KDF.
+   * Derives a child key for a protocol and account. Use one account id type per application:
+   * numeric ids and string ids share the same salt namespace.
    *
    * @param protocol - 3-15 character protocol name
    * @param accountId - numeric account identifier, or a string id for
-   *   `password\d{0,3}`, `ssh`, `tor`, or `file`
+   *   `password\d{0,3}`, `ssh`, `tor`, or `file`. String ids must be well-formed,
+   *   1..255 UTF-16 code units, and must not end with NUL. For ids over 64 UTF-8 bytes,
+   *   the SHA-256 digest must not itself be valid UTF-8.
    * @param options - Optional child-key shaping parameters. See {@link KeyOpts}.
    * @returns Derived child key bytes.
    */
@@ -246,6 +272,8 @@ export async function eskdf(username: string, password: string): Promise<TRet<ES
     const { salt, info } = getSaltInfo(protocol, accountId); // validate protocol & accountId
     // Validate option shape and coarse length bounds;
     // `hkdf()` still rejects non-integer lengths.
+    if (options !== undefined)
+      options = checkOpts({}, options, 'options', ['keyLength', 'modulus']);
     const keyLength = getKeyLength(options);
     const key = hkdf(sha256, seed!, salt, info, keyLength);
     // Modulus has already been validated

@@ -153,6 +153,8 @@ export const hkdf = (
   length: number
 ): TRet<Uint8Array> => {
   ahash(hash);
+  // `length` is required here: `undefined` would otherwise pick expand()'s default.
+  anumber(length, 'length');
   if (salt === undefined) salt = new Uint8Array(hash.outputLen);
   const HMAC = hmac.create(hash, salt).update(ikm);
   // The intermediate PRK is secret key material; wipe it instead of

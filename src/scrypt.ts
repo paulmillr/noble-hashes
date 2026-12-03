@@ -2,12 +2,12 @@
  * RFC 7914 Scrypt KDF. Can be used to create a key from password and salt.
  * @module
  */
-import { pbkdf2 } from './pbkdf2.ts';
+import { pbkdf2, _pbkdf2Into } from './pbkdf2.ts';
 import { sha256 } from './sha2.ts';
 // prettier-ignore
 import {
-  anumber, asyncLoop,
-  checkOpts, clean,
+  abytes, anumber, asyncLoop,
+  checkOpts, _checkOutputLength, clean, copyBytes, kdfInputToBytes,
   rotl,
   swap32IfBE,
   u32,
@@ -106,8 +106,8 @@ const SCRYPT_DEFAULT_MAXMEM = 128 * 8 * (2 ** 20 + 1 + 1);
  * - `p` is parallelization factor (1 is common)
  * - `dkLen` is output key length in bytes e.g. 32, and must be `>= 1` per RFC 7914 §2.
  * - `asyncTick` - (default: 10) max time in ms for which async function can block execution
- * - `maxmem` - (default: `1024 ** 3 + 2 * 1024` aka 1GiB+2KiB). A limit that the app
- *   could use for scrypt
+ * - `maxmem` - bounds `128 * r * (N + p + 1)` and `dkLen` separately.
+ *   Defaults to 1 GiB + 2 KiB.
  * - `onProgress` - callback function that would be executed for progress report
  */
 export type ScryptOpts = {
@@ -117,11 +117,11 @@ export type ScryptOpts = {
   r: number;
   /** Parallelization factor. */
   p: number;
-  /** Desired derived key length in bytes, must be `>= 1` per RFC 7914 §2. */
+  /** Desired derived key length in bytes, from 1 to 2^29 - 1. */
   dkLen?: number;
   /** Max scheduler block time in milliseconds for the async variant. */
   asyncTick?: number;
-  /** Maximum temporary memory budget in bytes. */
+  /** Maximum workspace size in bytes. Also bounds the derived key length. */
   maxmem?: number;
   /**
    * Optional progress callback invoked during long-running derivations.
@@ -140,7 +140,9 @@ function scryptInit(password: TArg<KDFInput>, salt: TArg<KDFInput>, _opts?: Scry
       asyncTick: 10,
       maxmem: SCRYPT_DEFAULT_MAXMEM,
     },
-    _opts
+    _opts,
+    'opts',
+    ['N', 'r', 'p', 'onProgress']
   );
   const { N, r, p, dkLen, asyncTick, maxmem, onProgress } = opts;
   anumber(N, 'N');
@@ -150,7 +152,7 @@ function scryptInit(password: TArg<KDFInput>, salt: TArg<KDFInput>, _opts?: Scry
   anumber(asyncTick, 'asyncTick');
   anumber(maxmem, 'maxmem');
   if (onProgress !== undefined && typeof onProgress !== 'function')
-    throw new Error('"onProgress" must be a function');
+    throw new TypeError('"onProgress" must be a function');
   // Without this, r=0 slips through: blockSize=0 turns the `p` upper bound into
   // Infinity and the failure surfaces later as a confusing pbkdf2 dkLen error.
   if (r < 1) throw new Error('"r" expected integer >= 1');
@@ -169,21 +171,37 @@ function scryptInit(password: TArg<KDFInput>, salt: TArg<KDFInput>, _opts?: Scry
     throw new Error('"p" expected integer 1..((2^32 - 1) * 32) / (128 * r)');
   // RFC 7914 §2 defines `dkLen` as a positive integer.
   if (dkLen < 1 || dkLen > (pow32 - 1) * 32)
-    throw new Error('"dkLen" expected integer 1..(2^32 - 1) * 32');
-  // Include the shared `tmp` scratch block so `maxmem` matches noble's actual temporary allocation.
-  // Node requires more headroom here, so this accounting is intentionally noble-specific.
+    throw new RangeError('"dkLen" expected integer 1..(2^32 - 1) * 32');
+  _checkOutputLength(dkLen, 'dkLen');
+  // The workspace budget includes B, V and tmp. Check the output separately.
   const memUsed = blockSize * (N + p + 1);
   if (memUsed > maxmem)
-    throw new Error(
+    throw new RangeError(
       '"maxmem" limit was hit: memUsed(128*r*(N+p+1))=' + memUsed + ', maxmem=' + maxmem
     );
-  // [B0...Bp−1] ← PBKDF2HMAC-SHA256(Passphrase, Salt, 1, blockSize*ParallelizationFactor)
-  // Since it has only one iteration there is no reason to use async variant
-  const B = pbkdf2(sha256, password, salt, { c: 1, dkLen: blockSize * p });
+  if (dkLen > maxmem)
+    throw new RangeError('"maxmem" limit was hit: dkLen=' + dkLen + ', maxmem=' + maxmem);
+  // Both PBKDF2 stages use the same password, even across yields and progress callbacks.
+  const bytes = kdfInputToBytes(password, 'password');
+  // Validate salt before allocating (and zeroing) the up-to-maxmem workspace below. Strings are
+  // always valid; pbkdf2 still owns (and wipes) their UTF-8 copy, so only check non-strings here.
+  if (typeof salt !== 'string') abytes(salt, undefined, 'salt');
+  const pwd = typeof password === 'string' ? bytes : copyBytes(bytes);
+  let B: Uint8Array | undefined;
+  let V: Uint32Array;
+  let tmp: Uint32Array;
+  try {
+    const workspace = new Uint8Array(blockSize * p);
+    B = workspace;
+    _pbkdf2Into(workspace, sha256, pwd, salt);
+    V = u32(new Uint8Array(blockSize * N));
+    tmp = u32(new Uint8Array(blockSize));
+  } catch (error) {
+    clean(pwd);
+    if (B) clean(B);
+    throw error;
+  }
   const B32 = u32(B);
-  // Re-used between parallel iterations. Array(iterations) of B
-  const V = u32(new Uint8Array(blockSize * N));
-  const tmp = u32(new Uint8Array(blockSize));
   let blockMixCb = () => {};
   if (onProgress) {
     const totalBlockMix = 2 * N * p;
@@ -200,26 +218,29 @@ function scryptInit(password: TArg<KDFInput>, salt: TArg<KDFInput>, _opts?: Scry
         try {
           onProgress(blockMixCnt / totalBlockMix);
         } catch (e) {
-          clean(B, V, tmp);
+          clean(B, V, tmp, pwd);
           throw e;
         }
       }
     };
   }
-  return { N, r, p, dkLen, blockSize32, V, B32, B, tmp, blockMixCb, asyncTick };
+  return { N, r, p, dkLen, blockSize32, V, B32, B, tmp, pwd, blockMixCb, asyncTick };
 }
 
 function scryptOutput(
-  password: TArg<KDFInput>,
+  pwd: TArg<Uint8Array>,
   dkLen: number,
   B: TArg<Uint8Array>,
   V: TArg<Uint32Array>,
   tmp: TArg<Uint32Array>
 ): TRet<Uint8Array> {
-  // Shared final PBKDF2-and-cleanup step: keep the derived key, wipe the scrypt workspace.
-  const res = pbkdf2(sha256, password, B, { c: 1, dkLen });
-  clean(B, V, tmp);
-  return res;
+  // Shared final PBKDF2-and-cleanup step: keep the derived key, wipe the scrypt workspace
+  // and the password snapshot.
+  try {
+    return pbkdf2(sha256, pwd, B, { c: 1, dkLen });
+  } finally {
+    clean(B, V, tmp, pwd);
+  }
 }
 
 /**
@@ -258,7 +279,7 @@ export function scrypt(
   salt: TArg<KDFInput>,
   opts: ScryptOpts
 ): TRet<Uint8Array> {
-  const { N, r, p, dkLen, blockSize32, V, B32, B, tmp, blockMixCb } = scryptInit(
+  const { N, r, p, dkLen, blockSize32, V, B32, B, tmp, pwd, blockMixCb } = scryptInit(
     password,
     salt,
     opts
@@ -288,7 +309,7 @@ export function scrypt(
     }
   }
   swap32IfBE(B32);
-  return scryptOutput(password, dkLen, B, V, tmp);
+  return scryptOutput(pwd, dkLen, B, V, tmp);
 }
 
 /**
@@ -328,13 +349,13 @@ export async function scryptAsync(
   salt: TArg<KDFInput>,
   opts: ScryptOpts
 ): Promise<TRet<Uint8Array>> {
-  const { N, r, p, dkLen, blockSize32, V, B32, B, tmp, blockMixCb, asyncTick } = scryptInit(
+  const { N, r, p, dkLen, blockSize32, V, B32, B, tmp, pwd, blockMixCb, asyncTick } = scryptInit(
     password,
     salt,
     opts
   );
   // One failure handler covers both yield boundaries without putting the hot loops in a try block.
-  const abort = () => clean(B, V, tmp);
+  const abort = () => clean(B, V, tmp, pwd);
   swap32IfBE(B32);
   for (let pi = 0; pi < p; pi++) {
     const Pi = blockSize32 * pi;
@@ -371,5 +392,5 @@ export async function scryptAsync(
     );
   }
   swap32IfBE(B32);
-  return scryptOutput(password, dkLen, B, V, tmp);
+  return scryptOutput(pwd, dkLen, B, V, tmp);
 }

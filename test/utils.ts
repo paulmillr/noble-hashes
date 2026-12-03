@@ -144,7 +144,10 @@ export const TYPE_TEST = {
   bytes: TYPE_TEST_BASE.concat(TYPE_TEST_NOT_INT, TYPE_TEST_NOT_BOOL),
   boolean: TYPE_TEST_BASE.concat(TYPE_TEST_NOT_INT, TYPE_TEST_NOT_BYTES),
   hex: TYPE_TEST_BASE.concat(TYPE_TEST_NOT_INT, TYPE_TEST_NOT_BOOL, TYPE_TEST_NOT_HEX),
-  opts: TYPE_TEST_OPT,
+  // Class instances are valid option bags (prototype does not matter), so exclude them here.
+  opts: TYPE_TEST_OPT.filter(
+    (v) => !(typeof v === 'object' && v !== null && v.constructor?.name === 'Test')
+  ),
   hash: TYPE_TEST_BASE.concat(
     TYPE_TEST_NOT_BOOL,
     TYPE_TEST_NOT_INT,

@@ -267,6 +267,9 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
         throws(() => hkdf(sha256, e, e, t, 32), fmt`hkdf.info(${t})`);
       }
       throws(() => hkdf(sha256, undefined, e, e, 32), 'hkdf.ikm===undefined');
+      // `length` is required: must not fall through to expand()'s default of 32
+      throws(() => hkdf(sha256, e, e, e, undefined), 'hkdf.dkLen===undefined');
+      throws(() => hkdf(sha256, e, e, e), 'hkdf.dkLen omitted');
       for (const t of TYPE_TEST.hash) throws(() => hkdf(t, e, e, e, 32), fmt`hkdf(hash=${t})`);
     });
     it('HKDF expand: PRK length', () => {
@@ -443,6 +446,40 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
       }
     });
 
+    it('Scrypt snapshots inputs before yields and onProgress', async () => {
+      // Previously the final PBKDF2 re-read the caller's password buffer after the
+      // async yields, so a buffer wiped while the promise was pending produced a key
+      // that was scrypt of neither content. Salt is consumed synchronously; checked too.
+      const opts = { N: 16, r: 1, p: 1, dkLen: 32 };
+      const exp = scrypt('password', 'salt', opts);
+      const inputs = () => [utf8ToBytes('password'), utf8ToBytes('salt')];
+      let [pwd, salt] = inputs();
+      const res = scryptAsync(pwd, salt, opts);
+      pwd.fill(7);
+      salt.fill(8);
+      eql(await res, exp);
+      for (const fn of [scrypt, scryptAsync]) {
+        [pwd, salt] = inputs();
+        const onProgress = () => {
+          pwd.fill(7);
+          salt.fill(8);
+        };
+        eql(await fn(pwd, salt, { ...opts, onProgress }), exp);
+      }
+    });
+
+    if (variant === 'noble')
+      it('Scrypt maxmem bounds dkLen', async () => {
+        const opts = { N: 2, r: 1, p: 1, maxmem: 1024 };
+        const error = { message: '"maxmem" limit was hit: dkLen=1025, maxmem=1024' };
+        const atLimit = { ...opts, dkLen: 1024 };
+        const expected = scrypt('pwd', 'salt', atLimit);
+        eql(expected.length, atLimit.dkLen);
+        eql(await scryptAsync('pwd', 'salt', atLimit), expected);
+        throws(() => scrypt('pwd', 'salt', { ...opts, dkLen: 1025 }), error);
+        await rejects(() => scryptAsync('pwd', 'salt', { ...opts, dkLen: 1025 }), error);
+      });
+
     it('Scrypt rejects r=0 with clear error', async () => {
       // Previously r=0 slipped through validation (blockSize=0 made the p bound
       // Infinity) and failed later inside pbkdf2 with a confusing dkLen error.
@@ -452,15 +489,36 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
         /"r" expected/
       );
     });
+
+    if (variant === 'noble')
+      it('Scrypt validates salt before allocating the workspace', async () => {
+        // ~128 GiB workspace (128 * r * p): allocating it first fails with RangeError
+        // ("Array buffer allocation failed"); validating salt first throws TypeError instead.
+        const opts = { N: 2, r: 8, p: 2 ** 27 - 1, dkLen: 32, maxmem: 2 ** 40 };
+        const salt = 1 as any;
+        throws(() => scrypt('pwd', salt, opts), TypeError);
+        await rejects(() => scryptAsync('pwd', salt, opts), TypeError);
+      });
   });
 
   describe(`KDF (${variant})`, () => {
+    if (variant === 'noble')
+      it('KDFs reject output at the allocation limit before derivation', async () => {
+        const dkLen = 2 ** 29;
+        const error = /"dkLen" expected fewer than 2\^29 bytes/;
+        throws(() => pbkdf2(sha256, 'pwd', 'salt', { c: 1, dkLen }), error);
+        await rejects(() => pbkdf2Async(sha256, 'pwd', 'salt', { c: 1, dkLen }), error);
+        throws(() => scrypt('pwd', 'salt', { N: 2, r: 1, p: 1, dkLen }), error);
+        await rejects(() => scryptAsync('pwd', 'salt', { N: 2, r: 1, p: 1, dkLen }), error);
+        throws(() => argon2id('pwd', 'saltsalt', { t: 1, m: 8, p: 1, dkLen }), error);
+        await rejects(() => argon2idAsync('pwd', 'saltsalt', { t: 1, m: 8, p: 1, dkLen }), error);
+      });
     if (variant === 'noble')
       it('wipes library-owned UTF-8 input copies without touching caller bytes', () => {
         const expected = {
           'pb-password-owned-marker': 2,
           'pb-salt-owned-marker': 2,
-          'sc-password-owned-marker': 4,
+          'sc-password-owned-marker': 2,
           'sc-salt-owned-marker': 2,
           'abort-password-owned-marker': 2,
           'abort-salt-owned-marker': 2,
@@ -516,8 +574,7 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
         } finally {
           Uint8Array.prototype.fill = fill;
         }
-        // Each conversion wipes TextEncoder's temporary and the current-realm copy. Scrypt
-        // converts its password once for each of its two internal PBKDF2 invocations.
+        // Each conversion wipes TextEncoder's temporary and the current-realm copy.
         eql(wiped, expected);
 
         const callerPassword = utf8ToBytes('caller-password-marker');

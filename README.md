@@ -111,6 +111,10 @@ p.addEntropy();
 const rand1b = p.randomBytes(32);
 ```
 
+Allocating Keccak-family and BLAKE3 outputs are limited to fewer than 512 MiB per call.
+KeccakPRG `randomBytes()` uses the same limit. Use `digestInto()` or `xofInto()`
+with caller-provided buffers for larger outputs, as supported by the algorithm.
+
 #### blake1, blake2, blake3
 
 ```typescript
@@ -203,7 +207,7 @@ const scr3 = await scryptAsync(Uint8Array.from([1, 2, 3]), Uint8Array.from([4, 5
   JS doesn't support parallelization, making increasing `p` meaningless.
 - `dkLen` is the length of output bytes e.g. `32` or `64`
 - `onProgress` can be used with async version of the function to report progress to a user.
-- `maxmem` prevents DoS and defaults to `1GiB + 2KiB` (`2**30 + 2**11`), enough for `N: 2**20, r: 8, p: 1`. It can be adjusted using formula: `128 * r * (N + p + 1)`
+- `maxmem` limits the scrypt workspace (`128 * r * (N + p + 1)` bytes) and the derived key (`dkLen` bytes) separately. It defaults to `1 GiB + 2 KiB` (`2**30 + 2**11`), enough for `N: 2**20, r: 8, p: 1`.
 
 On Apple M4, `N: 2**16` takes 0.1s and 64MB RAM; each increment of N doubles both,
 up to `N: 2**24` at 27s and 16GB. Mobile phones can be 1x-4x slower.
@@ -221,6 +225,10 @@ import { argon2d, argon2i, argon2id } from '@noble/hashes/argon2.js';
 // Defaults to t=3, m=1GiB (specified in KiB), p=1, and a 1GiB maxmem limit.
 const arg1 = argon2id('password', 'saltsalt');
 ```
+
+Argon2 checks the rounded working matrix and tag separately against `maxmem`. The PBKDF2,
+scrypt and Argon2 `dkLen` limits are below 512 MiB. Applications that accept KDF settings
+from elsewhere should set work and output limits appropriate to their resource budget.
 
 > [!WARNING]
 > Argon2 can't be fast in JS, because there is no fast Uint64Array.

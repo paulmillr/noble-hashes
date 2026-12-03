@@ -16,11 +16,11 @@ import { fromNumH, fromNumL } from './_u64.ts';
 import { _BLAKE2, _compress } from './blake2.ts';
 // prettier-ignore
 import {
-  abytes, aexists, anumber, aoutput,
-  checkOpts,
+  abytes, aexists, aoutput,
+  checkOpts, _checkOutputLength,
   clean,
   copyBytes,
-  createHasher, swap32IfBE,
+  createHasher, _digestOutput, swap32IfBE,
   u32, u8,
   type CHashXOF,
   type HashXOF,
@@ -64,7 +64,7 @@ const B3_SIGMA: TRet<Uint8Array> = /* @__PURE__ */ (() => {
  *   "[application] [commit timestamp] [purpose]".
  */
 export type Blake3Opts = {
-  /** Desired digest length in bytes. The BLAKE3 spec allows 0..2^64-1 bytes of output. */
+  /** Desired digest size. Allocating digest() calls require fewer than 2^29 bytes. */
   dkLen?: number;
   /** Optional 32-byte MAC key. */
   key?: Uint8Array;
@@ -93,7 +93,7 @@ export class _BLAKE3 extends _BLAKE2<_BLAKE3> implements HashXOF<_BLAKE3> {
   private enableXOF = true;
 
   constructor(opts: Blake3Opts = {}, flags = 0) {
-    opts = checkOpts({}, opts);
+    opts = checkOpts({}, opts, 'opts', ['dkLen', 'key', 'context']);
     super(64, opts.dkLen === undefined ? 32 : opts.dkLen);
     const { key, context } = opts;
     const hasContext = context !== undefined;
@@ -302,8 +302,7 @@ export class _BLAKE3 extends _BLAKE2<_BLAKE3> implements HashXOF<_BLAKE3> {
     return this.writeInto(out);
   }
   xof(bytes: number): TRet<Uint8Array> {
-    anumber(bytes);
-    return this.xofInto(new Uint8Array(bytes));
+    return this.xofInto(new Uint8Array(_checkOutputLength(bytes, 'bytes')));
   }
   digestInto(out: TArg<Uint8Array>): void {
     aoutput(out, this);
@@ -314,9 +313,8 @@ export class _BLAKE3 extends _BLAKE2<_BLAKE3> implements HashXOF<_BLAKE3> {
     this.destroy();
   }
   digest(): TRet<Uint8Array> {
-    const out = new Uint8Array(this.outputLen);
-    this.digestInto(out);
-    return out as TRet<Uint8Array>;
+    aexists(this);
+    return _digestOutput(this);
   }
 }
 
@@ -324,8 +322,8 @@ export class _BLAKE3 extends _BLAKE2<_BLAKE3> implements HashXOF<_BLAKE3> {
  * BLAKE3 hash function. Can be used as MAC and KDF.
  * @param msg - message that would be hashed
  * @param opts - Optional output, MAC, or KDF configuration. `key` must be
- *   exactly 32 bytes, `context` is caller-encoded bytes, and `dkLen` can be
- *   0..2^64-1 via the XOF-backed output path. See {@link Blake3Opts}.
+ *   exactly 32 bytes, `context` is caller-encoded bytes, and allocating
+ *   output requires `dkLen < 2^29`. Use `xofInto()` for larger streams. See {@link Blake3Opts}.
  * @returns Digest bytes.
  * @example
  * Hash, MAC, or derive key material with BLAKE3.
