@@ -23,6 +23,25 @@ function hexa() {
   return fc.integer({ min: 0, max: 15 }).map((n) => items[n]);
 }
 describe('utils', () => {
+  it('cleans an owned hash and partial digest when finalization throws', () => {
+    const error = new Error('injected digest failure');
+    let out: Uint8Array | undefined;
+    let destroyed = false;
+    const hash = {
+      outputLen: 4,
+      digestInto(bytes: Uint8Array) {
+        out = bytes;
+        out.fill(0x5a);
+        throw error;
+      },
+      destroy() {
+        destroyed = true;
+      },
+    };
+    throws(() => u._digestOutput(hash), error);
+    eql(destroyed, true);
+    eql(out, new Uint8Array(4));
+  });
   const staticHexVectors = [
     { bytes: Uint8Array.from([]), hex: '' },
     { bytes: Uint8Array.from([0xbe]), hex: 'be' },
@@ -41,6 +60,23 @@ describe('utils', () => {
     for (let v of TYPE_TEST.bytes) {
       throws(() => bytesToHex(v));
     }
+  });
+  it('bytesToHex encodes full and partial batches from an offset view', () => {
+    const cycle = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const expected = Array.from(cycle, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const data = new Uint8Array(1024 * 1024 + 1).subarray(1);
+    for (let i = 0; i < data.length; i += cycle.length) data.set(cycle, i);
+    for (const len of [0, 4095, 4096, 4097, 8193, data.length]) {
+      eql(
+        bytesToHex(data.subarray(0, len)),
+        expected.repeat(Math.ceil(len / 256)).slice(0, 2 * len)
+      );
+    }
+  });
+  it('bytesToHex rejects detached byte arrays', () => {
+    const data = Uint8Array.of(0xab, 0xcd);
+    structuredClone(data.buffer, { transfer: [data.buffer] });
+    throws(() => bytesToHex(data), TypeError);
   });
   it('hexToBytes <=> bytesToHex roundtrip', () =>
     fc.assert(
@@ -184,6 +220,12 @@ describe('utils etc', () => {
     );
     throws(() => randomBytes(1.9));
     throws(() => randomBytes(NaN));
+    eql(randomBytes().length, 32);
+    eql(randomBytes(0).length, 0);
+    for (const v of [null, '32', true, 32n, {}])
+      throws(() => randomBytes(v as any), TypeError, String(v));
+    for (const v of [NaN, 1.5, -1, Infinity, 2 ** 53])
+      throws(() => randomBytes(v), RangeError, String(v));
   });
   it('isBytes', () => {
     eql(isBytes(new Uint8Array(0)), true);
@@ -261,6 +303,10 @@ describe('assert', () => {
   it('aexists', () => {
     eql(u.aexists({}), undefined);
     throws(() => u.aexists({ destroyed: true }));
+    eql(u.aexists({ finished: true }, false), undefined);
+    throws(() => u.aexists({ finished: true }));
+    for (const v of [null, 0, 1, 'false'])
+      throws(() => u.aexists({}, v as any), TypeError, String(v));
   });
   it('aoutput', () => {
     eql(u.aoutput(new Uint8Array(10), { outputLen: 5 }), undefined);

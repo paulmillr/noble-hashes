@@ -1,6 +1,7 @@
 import { describe, it } from '@paulmillr/jsbt/test.js';
-import { deepStrictEqual as eql, throws } from 'node:assert';
+import { deepStrictEqual as eql, rejects, throws } from 'node:assert';
 import { pathToFileURL } from 'node:url';
+import { _HMAC } from '../src/hmac.ts';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '../src/utils.ts';
 import { PLATFORMS } from './platform.ts';
 import { EMPTY, fmt, SPACE, truncate, TYPE_TEST } from './utils.ts';
@@ -157,6 +158,40 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
         'hmac.SPACE (full form bytes)'
       );
     });
+    if (variant === 'noble')
+      it('one-shot HMAC destroys keyed state when update fails', () => {
+        const destroy = _HMAC.prototype.destroy;
+        let destroyed = false;
+        _HMAC.prototype.destroy = function () {
+          destroy.call(this);
+          destroyed = true;
+        };
+        try {
+          throws(() => hmac(sha256, Uint8Array.of(1), null), /Uint8Array/);
+          eql(destroyed, true);
+        } finally {
+          _HMAC.prototype.destroy = destroy;
+        }
+      });
+    if (variant === 'noble')
+      it('HMAC long-key preprocessing leaves custom hash digest storage alone', () => {
+        const callerBuffer = new Uint8Array(32).fill(0x5a);
+        const adapted = Object.assign((msg: Uint8Array) => sha256(msg), sha256, {
+          create() {
+            const hash = sha256.create();
+            const digest = hash.digest.bind(hash);
+            hash.digest = () => {
+              callerBuffer.set(digest());
+              return callerBuffer;
+            };
+            return hash;
+          },
+        });
+        const key = new Uint8Array(65).fill(1);
+        const msg = Uint8Array.of(2, 3, 4);
+        eql(hmac(adapted, key, msg), hmac(sha256, key, msg));
+        eql(callerBuffer, new Uint8Array(32).fill(0x5a));
+      });
     it('digestInto keeps oversized output tails untouched', () => {
       const key = utf8ToBytes('key');
       const msg = utf8ToBytes('msg');
@@ -184,6 +219,20 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
         eql(out.subarray(exp.length), new Uint8Array(8).fill(0xaa));
       }
     });
+    it('clone ignores Object.prototype.oHash / iHash', () => {
+      const key = utf8ToBytes('key');
+      const msg = utf8ToBytes('msg');
+      const exp = hmac(sha256, key, msg);
+      // JSON-style pollution (plain writable value) must not be passed to the inner _cloneInto().
+      for (const k of ['oHash', 'iHash']) {
+        (Object.prototype as any)[k] = {};
+        try {
+          eql(hmac.create(sha256, key).clone().update(msg).digest(), exp, k);
+        } finally {
+          delete (Object.prototype as any)[k];
+        }
+      }
+    });
 
     it('Sha512/384 issue', () => {
       const h = hmac.create(
@@ -207,6 +256,21 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
         bytesToHex(h.digest()),
         'a1ae63339c4fac449464e302c61e8ceb5b28c04d108e022179ce6dabb2d3e310cb3bf41cd6013b3006f33c037e6b7fa8'
       );
+    });
+
+    it('HMAC and KDFs reject TupleHash because chunk boundaries change its digest', async () => {
+      const { tuplehash128, tuplehash256, tuplehash128xof, tuplehash256xof } = platform;
+      const msg = EMPTY.bytes;
+      for (const hash of [tuplehash128, tuplehash256, tuplehash128xof, tuplehash256xof]) {
+        if (!hash) continue;
+        eql(hash.blockLen, hash.create().blockLen);
+        throws(() => hmac(hash, msg, msg), /byte-stream/);
+        throws(() => hmac.create(hash, msg), /byte-stream/);
+        if (platform.hkdf) throws(() => platform.hkdf(hash, msg, msg, msg, 32), /byte-stream/);
+        if (platform.pbkdf2) throws(() => platform.pbkdf2(hash, msg, msg, { c: 1 }), /byte-stream/);
+        if (platform.pbkdf2Async)
+          await rejects(() => platform.pbkdf2Async(hash, msg, msg, { c: 1 }), /byte-stream/);
+      }
     });
 
     it('not be created with invalid hash fn', () => {

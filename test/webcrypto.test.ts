@@ -17,6 +17,27 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
   const BUF2 = new Uint8Array([4, 5, 6, 7]);
   const BUF3 = new Uint8Array([8, 9, 10]);
   describe(`webcrypto (${variant})`, () => {
+    it('uses own hash names and ignores inherited HMAC key lengths', async () => {
+      const inherited = Object.setPrototypeOf((msg: Uint8Array) => sha256(msg), webcrypto.sha256);
+      await rejects(() => webcrypto.hmac(inherited, BUF1, BUF2), /non-web hash/);
+      await rejects(() => webcrypto.hkdf(inherited, BUF1, BUF2, BUF3, 10), /non-web hash/);
+      await rejects(() => webcrypto.pbkdf2(inherited, BUF1, BUF2, { c: 1 }), /non-web hash/);
+      const expected = hmac(sha256, BUF1, BUF2);
+      const previous = Object.getOwnPropertyDescriptor(Object.prototype, 'length');
+      Object.defineProperty(Object.prototype, 'length', {
+        configurable: true,
+        writable: true,
+        value: 8,
+      });
+      let tag;
+      try {
+        tag = webcrypto.hmac(webcrypto.sha256, BUF1, BUF2);
+      } finally {
+        if (previous) Object.defineProperty(Object.prototype, 'length', previous);
+        else delete (Object.prototype as any).length;
+      }
+      eql(await tag, expected);
+    });
     for (const [name, { noble, web }] of Object.entries(HASHES)) {
       describe(name, () => {
         it('Basic', async () => {

@@ -12,6 +12,7 @@ import { blake2b } from './blake2.ts';
 import {
   anumber,
   checkOpts,
+  _checkOutputLength,
   clean,
   kdfInputToBytes,
   nextTick,
@@ -171,27 +172,43 @@ function Hp(A: TArg<Uint32Array>, dkLen: number): TRet<Uint8Array> {
   const T8 = u8(T);
   // Argon2 H' prefixes dkLen as LE32; native Uint32Array writes would serialize as BE on s390x.
   T[0] = swap8IfBE(dkLen);
-  // Fast path
-  if (dkLen <= 64) return blake2b.create({ dkLen }).update(T8).update(A8).digest();
-  const out = new Uint8Array(dkLen);
-  let V = blake2b.create({}).update(T8).update(A8).digest();
-  let pos = 0;
-  // RFC 9106 Figure 8: each intermediate `V_i` contributes only `W_i`, its first 32 bytes; only
-  // `V_{r+1}` is emitted in full at the remaining length.
-  out.set(V.subarray(0, 32));
-  pos += 32;
-  // Rest blocks
-  for (; dkLen - pos > 64; pos += 32) {
-    const Vh = blake2b.create({}).update(V);
-    Vh.digestInto(V);
-    Vh.destroy();
-    out.set(V.subarray(0, 32), pos);
+  const first = blake2b.create({ dkLen: Math.min(dkLen, 64) });
+  let V: TRet<Uint8Array>;
+  try {
+    V = first.update(T8).update(A8).digest();
+  } catch (error) {
+    first.destroy();
+    throw error;
   }
-  // Last block
-  out.set(blake2b(V, { dkLen: dkLen - pos }), pos);
-  clean(V, T);
-  // H' is byte-oriented; returning `u32(out)` would silently drop dkLen % 4 tail bytes.
-  return out as TRet<Uint8Array>;
+  if (dkLen <= 64) return V;
+  let out: TRet<Uint8Array> | undefined;
+  try {
+    out = new Uint8Array(dkLen);
+    // Each intermediate V contributes 32 bytes. The last hash fills the remaining bytes.
+    out.set(V.subarray(0, 32));
+    let pos = 32;
+    for (; dkLen - pos > 64; pos += 32) {
+      const Vh = blake2b.create();
+      try {
+        Vh.update(V).digestInto(V);
+      } finally {
+        Vh.destroy();
+      }
+      out.set(V.subarray(0, 32), pos);
+    }
+    const last = blake2b.create({ dkLen: dkLen - pos });
+    try {
+      last.update(V).digestInto(out.subarray(pos));
+    } finally {
+      last.destroy();
+    }
+    return out;
+  } catch (error) {
+    if (out) clean(out);
+    throw error;
+  } finally {
+    clean(V, T);
+  }
 }
 
 // Used only inside argon2Blocks!
@@ -236,11 +253,11 @@ export type ArgonOpts = {
   key?: KDFInput;
   /** Optional personalization string or bytes. */
   personalization?: KDFInput;
-  /** Desired output length in bytes. RFC 9106 §3.1 requires `T` in the 4..(2^32 - 1) range. */
+  /** Desired output length in bytes, from 4 to 2^29 - 1. */
   dkLen?: number;
   /** Max scheduler block time in milliseconds for the async variants. */
   asyncTick?: number;
-  /** Maximum temporary memory budget in bytes. Defaults to 1 GiB. */
+  /** Maximum matrix size in bytes. Also bounds the output length. Default: 1 GiB. */
   maxmem?: number;
   /**
    * Optional progress callback invoked during long-running derivations.
@@ -258,9 +275,15 @@ function isU32(num: number) {
   return Number.isSafeInteger(num) && num >= 0 && num < maxUint32;
 }
 
+// prettier-ignore
+const ARGON2_KEYS = [
+  't', 'm', 'p', 'version', 'key', 'personalization', 'dkLen', 'asyncTick', 'maxmem', 'onProgress',
+];
 function argon2Opts(opts: TArg<ArgonOpts> = {}) {
-  opts = checkOpts({}, opts);
-  const merged: any = {
+  opts = checkOpts({}, opts, 'opts', ARGON2_KEYS);
+  // Null-prototype copy: omitted `key` / `personalization` / `onProgress` are read directly
+  // from `merged` later, so they must not fall through to Object.prototype pollution.
+  const merged: any = checkOpts({
     t: 3,
     m: ARGON2_DEFAULT_MEMORY,
     p: 1,
@@ -268,29 +291,35 @@ function argon2Opts(opts: TArg<ArgonOpts> = {}) {
     dkLen: 32,
     maxmem: ARGON2_DEFAULT_MAXMEM,
     asyncTick: 10,
-  };
+  });
   // Unknown keys are copied through unchanged here and later ignored unless
   // destructuring consumes them.
   for (let [k, v] of Object.entries(opts)) if (v !== undefined) merged[k] = v;
 
   const { dkLen, p, m, t, version, onProgress, asyncTick } = merged;
+  anumber(dkLen, 'dkLen');
+  anumber(p, 'p');
+  anumber(m, 'm');
+  anumber(t, 't');
   // RFC 9106 §3.1: tag length `T` MUST be an integer number of bytes from 4 to 2^32-1.
-  if (!isU32(dkLen) || dkLen < 4) throw new Error('"dkLen" must be 4..');
-  if (!isU32(p) || p < 1 || p >= Math.pow(2, 24)) throw new Error('"p" must be 1..2^24');
-  if (!isU32(m)) throw new Error('"m" must be 0..2^32');
-  if (!isU32(t) || t < 1) throw new Error('"t" (iterations) must be 1..2^32');
+  if (!isU32(dkLen) || dkLen < 4) throw new RangeError('"dkLen" must be 4..');
+  _checkOutputLength(dkLen, 'dkLen');
+  if (!isU32(p) || p < 1 || p >= Math.pow(2, 24)) throw new RangeError('"p" must be 1..2^24');
+  if (!isU32(m)) throw new RangeError('"m" must be 0..2^32');
+  if (!isU32(t) || t < 1) throw new RangeError('"t" (iterations) must be 1..2^32');
   if (onProgress !== undefined && typeof onProgress !== 'function')
-    throw new Error('"onProgress" must be a function');
+    throw new TypeError('"onProgress" must be a function');
   anumber(asyncTick, 'asyncTick');
   /*
   Memory size m MUST be an integer number of kibibytes from 8*p
   to 2^(32)-1. The actual number of blocks is m', which is m
   rounded down to the nearest multiple of 4*p.
   */
-  if (!isU32(m) || m < 8 * p) throw new Error('"m" (memory) must be at least 8*p bytes');
+  if (!isU32(m) || m < 8 * p) throw new RangeError('"m" (memory) must be at least 8*p bytes');
+  anumber(version, 'version');
   // Accept legacy `0x10` for compatibility even though RFC 9106 profiles standardize `0x13`.
   if (version !== 0x10 && version !== 0x13)
-    throw new Error('"version" must be 0x10 or 0x13, got ' + version);
+    throw new RangeError('"version" must be 0x10 or 0x13, got ' + version);
   return merged;
 }
 
@@ -313,11 +342,12 @@ function argon2InitialHash(
   try {
     const passwordBytes = rememberOwned(password, kdfInputToBytes(password, 'password'));
     const saltBytes = rememberOwned(salt, kdfInputToBytes(salt, 'salt'));
-    if (!isU32(passwordBytes.length)) throw new Error('"password" must be less of length 1..4Gb');
+    if (!isU32(passwordBytes.length))
+      throw new RangeError('"password" must be less of length 1..4Gb');
     // RFC 9106 §3.1 only requires S <= 2^32-1 bytes and says 16 bytes is RECOMMENDED for password
     // hashing; this library intentionally takes the stricter common >=8-byte salt path.
     if (!isU32(saltBytes.length) || saltBytes.length < 8)
-      throw new Error('"salt" must be of length 8..4Gb');
+      throw new RangeError('"salt" must be of length 8..4Gb');
     if (!Object.values(AT).includes(type)) throw new Error('"type" was invalid');
     let { p, dkLen, m, t, version, key, personalization, maxmem, onProgress, asyncTick } =
       argon2Opts(opts);
@@ -329,6 +359,10 @@ function argon2InitialHash(
       personalizationInput,
       abytesOrZero(personalizationInput, 'personalization')
     );
+    // RFC 9106 §3.1: K and X are 0..2^32-1 bytes; longer values would wrap LE32(length) below.
+    if (!isU32(key.length)) throw new RangeError('"key" must be of length 0..4Gb');
+    if (!isU32(personalization.length))
+      throw new RangeError('"personalization" must be of length 0..4Gb');
     // H_0 = H^(64)(LE32(p) || LE32(T) || LE32(m) || LE32(t) ||
     //       LE32(v) || LE32(y) || LE32(length(P)) || P ||
     //       LE32(length(S)) || S ||  LE32(length(K)) || K ||
@@ -371,6 +405,7 @@ function argon2Init(
     opts
   );
   // 256 u32 = 1024 (BLOCK_SIZE), fills A2_BUF on processing
+  let B: Uint32Array | undefined;
   try {
     // Params
     const lanes = p;
@@ -379,22 +414,29 @@ function argon2Init(
     //q = m' / p columns
     const laneLen = Math.floor(mP / p);
     const segmentLen = Math.floor(laneLen / ARGON2_SYNC_POINTS);
-    // `maxmem` is documented in bytes; compare against the actual 1024-byte block allocation.
     const memUsed = mP * 1024;
-    if (!isU32(maxmem)) throw new Error('"maxmem" expected <2**32, got ' + maxmem);
+    anumber(maxmem, 'maxmem');
+    if (!isU32(maxmem)) throw new RangeError('"maxmem" expected <2**32, got ' + maxmem);
     if (memUsed > maxmem)
-      throw new Error('"maxmem" limit was hit: memUsed(mP*1024)=' + memUsed + ', maxmem=' + maxmem);
-    const B = new Uint32Array(memUsed / 4);
+      throw new RangeError(
+        '"maxmem" limit was hit: memUsed(mP*1024)=' + memUsed + ', maxmem=' + maxmem
+      );
+    if (dkLen > maxmem)
+      throw new RangeError('"maxmem" limit was hit: dkLen=' + dkLen + ', maxmem=' + maxmem);
+    B = new Uint32Array(memUsed / 4);
     // Fill first blocks
     for (let l = 0; l < p; l++) {
       const i = 256 * laneLen * l;
-      // B[i][0] = H'^(1024)(H_0 || LE32(0) || LE32(i))
       H0[17] = swap8IfBE(l);
-      H0[16] = swap8IfBE(0);
-      B.set(swap32IfBE(u32(Hp(H0, 1024))), i);
-      // B[i][1] = H'^(1024)(H_0 || LE32(1) || LE32(i))
-      H0[16] = swap8IfBE(1);
-      B.set(swap32IfBE(u32(Hp(H0, 1024))), i + 256);
+      for (let j = 0; j < 2; j++) {
+        H0[16] = swap8IfBE(j);
+        const block = Hp(H0, 1024);
+        try {
+          B.set(swap32IfBE(u32(block)), i + j * 256);
+        } finally {
+          clean(block);
+        }
+      }
     }
     let perBlock = () => {};
     if (onProgress) {
@@ -411,6 +453,9 @@ function argon2Init(
       };
     }
     return { type, mP, p, t, version, B, laneLen, lanes, segmentLen, dkLen, perBlock, asyncTick };
+  } catch (error) {
+    if (B) clean(B);
+    throw error;
   } finally {
     clean(H0);
   }
@@ -423,15 +468,14 @@ function argon2Output(
   dkLen: number
 ): TRet<Uint8Array> {
   const B_final = new Uint32Array(256);
-  for (let l = 0; l < p; l++)
-    for (let j = 0; j < 256; j++) B_final[j] ^= B[256 * (laneLen * l + laneLen - 1) + j];
-  // RFC 9106 steps 7-8 feed the byte string `C` into `H'^T(C)`, so normalize the xor'ed words
-  // back to spec byte order before `Hp(...)` reinterprets them as bytes.
-  const res = Hp(swap32IfBE(B_final), dkLen);
-  // Wipe both the xor scratch and the full working matrix once final digest bytes exist.
-  // JS cleanup is still only best-effort, but this local buffer is no longer needed here.
-  clean(B, B_final);
-  return res;
+  try {
+    for (let l = 0; l < p; l++)
+      for (let j = 0; j < 256; j++) B_final[j] ^= B[256 * (laneLen * l + laneLen - 1) + j];
+    // RFC 9106 feeds the final XOR block into H' in little-endian byte order.
+    return Hp(swap32IfBE(B_final), dkLen);
+  } finally {
+    clean(B_final);
+  }
 }
 
 /**
@@ -506,7 +550,6 @@ function* argon2Blocks(
       }
     }
   }
-  clean(address);
 }
 
 function argon2(
@@ -515,10 +558,15 @@ function argon2(
   salt: TArg<KDFInput>,
   opts: TArg<ArgonOpts>
 ): TRet<Uint8Array> {
+  const address = new Uint32Array(3 * 256);
   const ctx = argon2Init(password, salt, type, opts);
-  const blocks = argon2Blocks(ctx, new Uint32Array(3 * 256));
-  while (!blocks.next().done) {}
-  return argon2Output(ctx.B, ctx.p, ctx.laneLen, ctx.dkLen);
+  try {
+    const blocks = argon2Blocks(ctx, address);
+    while (!blocks.next().done) {}
+    return argon2Output(ctx.B, ctx.p, ctx.laneLen, ctx.dkLen);
+  } finally {
+    clean(address, ctx.B);
+  }
 }
 
 /**
@@ -527,7 +575,8 @@ function argon2(
  * @param salt - unique salt value
  * @param opts - Argon2 cost and optional tuning parameters. See {@link ArgonOpts}.
  * @returns Derived key bytes.
- * @throws If the Argon2 input or cost parameters are invalid. {@link Error}
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
  * @example
  * Derive a key with Argon2d.
  * ```ts
@@ -564,7 +613,8 @@ export const argon2d = (
  * @param salt - unique salt value
  * @param opts - Argon2 cost and optional tuning parameters. See {@link ArgonOpts}.
  * @returns Derived key bytes.
- * @throws If the Argon2 input or cost parameters are invalid. {@link Error}
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
  * @example
  * Derive a key with Argon2i.
  * ```ts
@@ -582,7 +632,8 @@ export const argon2i = (
  * @param salt - unique salt value
  * @param opts - Argon2 cost and optional tuning parameters. See {@link ArgonOpts}.
  * @returns Derived key bytes.
- * @throws If the Argon2 input or cost parameters are invalid. {@link Error}
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
  * @example
  * Derive a key with Argon2id.
  * ```ts
@@ -601,22 +652,23 @@ async function argon2Async(
   salt: TArg<KDFInput>,
   opts: TArg<ArgonOpts>
 ): Promise<TRet<Uint8Array>> {
-  const ctx = argon2Init(password, salt, type, opts);
-  // Keep the generator-local address block reachable so an aborted scheduler yield can wipe it.
   const address = new Uint32Array(3 * 256);
-  const blocks = argon2Blocks(ctx, address);
-  const abort = () => clean(address, ctx.B);
-  let ts = Date.now();
-  while (!blocks.next().done) {
-    // Date.now() is not monotonic. If the clock goes backwards,
-    // still yield control.
-    const diff = Date.now() - ts;
-    if (diff >= 0 && diff < ctx.asyncTick) continue;
-    await nextTick(abort);
-    // Scheduler delay is outside the synchronous work budget.
-    ts = Date.now();
+  const ctx = argon2Init(password, salt, type, opts);
+  try {
+    const blocks = argon2Blocks(ctx, address);
+    let ts = Date.now();
+    while (!blocks.next().done) {
+      // Yield if the clock goes backwards or the work budget has elapsed.
+      const diff = Date.now() - ts;
+      if (diff >= 0 && diff < ctx.asyncTick) continue;
+      await nextTick();
+      // Scheduler delay is outside the synchronous work budget.
+      ts = Date.now();
+    }
+    return argon2Output(ctx.B, ctx.p, ctx.laneLen, ctx.dkLen);
+  } finally {
+    clean(address, ctx.B);
   }
-  return argon2Output(ctx.B, ctx.p, ctx.laneLen, ctx.dkLen);
 }
 
 /**
@@ -625,7 +677,8 @@ async function argon2Async(
  * @param salt - unique salt value
  * @param opts - Argon2 cost and optional tuning parameters. See {@link ArgonOpts}.
  * @returns Promise resolving to derived key bytes.
- * @throws If the Argon2 input or cost parameters are invalid. {@link Error}
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
  * @example
  * Derive a key with Argon2d asynchronously.
  * ```ts
@@ -661,7 +714,8 @@ export const argon2dAsync = (
  * @param salt - unique salt value
  * @param opts - Argon2 cost and optional tuning parameters. See {@link ArgonOpts}.
  * @returns Promise resolving to derived key bytes.
- * @throws If the Argon2 input or cost parameters are invalid. {@link Error}
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
  * @example
  * Derive a key with Argon2i asynchronously.
  * ```ts
@@ -679,7 +733,8 @@ export const argon2iAsync = (
  * @param salt - unique salt value
  * @param opts - Argon2 cost and optional tuning parameters. See {@link ArgonOpts}.
  * @returns Promise resolving to derived key bytes.
- * @throws If the Argon2 input or cost parameters are invalid. {@link Error}
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
  * @example
  * Derive a key with Argon2id asynchronously.
  * ```ts

@@ -1,5 +1,5 @@
 import { describe, it } from '@paulmillr/jsbt/test.js';
-import { deepStrictEqual as eql, throws } from 'node:assert';
+import { deepStrictEqual as eql, rejects, throws } from 'node:assert';
 import { pathToFileURL } from 'node:url';
 import { _BLAKE2b } from '../src/blake2.ts';
 import { bytesToHex, hexToBytes } from '../src/utils.ts';
@@ -392,6 +392,19 @@ function run(variant: string, platform: any, { describe, it } = BT, isSlow = fal
         eql(t.length !== 0, true);
       });
     if (!isSlow)
+      it('rejects password, salt, key and personalization lengths that overflow uint32', () => {
+        // Exercise the length-prefix validation without allocating a 4 GiB buffer.
+        const zero4GB = Object.defineProperty(new Uint8Array(8), 'length', { value: 2 ** 32 });
+        const opt = { t: 1, m: 8, p: 1 };
+        throws(() => argon2id(zero4GB, 'saltsalt', opt), /"password" must be/);
+        throws(() => argon2id('password', zero4GB, opt), /"salt" must be/);
+        throws(() => argon2id('password', 'saltsalt', { ...opt, key: zero4GB }), /"key" must be/);
+        throws(
+          () => argon2id('password', 'saltsalt', { ...opt, personalization: zero4GB }),
+          /"personalization" must be/
+        );
+      });
+    if (!isSlow)
       it('maxmem is enforced in bytes', () => {
         throws(
           () => argon2id('password', 'saltsalt', { t: 1, m: 8, p: 1, dkLen: 32, maxmem: 3000 }),
@@ -399,6 +412,41 @@ function run(variant: string, platform: any, { describe, it } = BT, isSlow = fal
             message: '"maxmem" limit was hit: memUsed(mP*1024)=8192, maxmem=3000',
           }
         );
+      });
+    if (!isSlow)
+      it('defaults ignore Object.prototype options', () => {
+        const run = () => argon2id('password', 'saltsalt', { t: 1, m: 8, p: 1 });
+        const expected = run();
+        for (const [name, value] of [
+          ['key', new Uint8Array([1])],
+          ['personalization', new Uint8Array([1])],
+          ['onProgress', 'evil'],
+        ] as const) {
+          const previous = Object.getOwnPropertyDescriptor(Object.prototype, name);
+          Object.defineProperty(Object.prototype, name, {
+            configurable: true,
+            enumerable: true,
+            writable: true,
+            value,
+          });
+          try {
+            eql(run(), expected, name);
+          } finally {
+            if (previous === undefined) delete (Object.prototype as any)[name];
+            else Object.defineProperty(Object.prototype, name, previous);
+          }
+        }
+      });
+    if (!isSlow && variant === 'noble')
+      it('maxmem bounds dkLen', async () => {
+        const opts = { t: 1, m: 8, p: 1, maxmem: 8192 };
+        const error = { message: '"maxmem" limit was hit: dkLen=8193, maxmem=8192' };
+        const atLimit = { ...opts, dkLen: 8192 };
+        const expected = argon2id('password', 'saltsalt', atLimit);
+        eql(expected.length, atLimit.dkLen);
+        eql(await argon2idAsync('password', 'saltsalt', atLimit), expected);
+        throws(() => argon2id('password', 'saltsalt', { ...opts, dkLen: 8193 }), error);
+        await rejects(() => argon2idAsync('password', 'saltsalt', { ...opts, dkLen: 8193 }), error);
       });
     if (!isSlow && variant === 'noble')
       it('default costs are t=3, m=1GiB, p=1 with a 1GiB maxmem limit', () => {
@@ -447,6 +495,45 @@ function run(variant: string, platform: any, { describe, it } = BT, isSlow = fal
           [...finalized].filter((instance) => !destroyed.has(instance)),
           []
         );
+      });
+    if (!isSlow && variant === 'noble')
+      it('wipes work buffers after progress and finalization errors', async () => {
+        const error = new Error('injected failure');
+        const fill = Uint32Array.prototype.fill;
+        const digestInto = _BLAKE2b.prototype.digestInto;
+        const wiped = new Set<number>();
+        let finalizing = false;
+        Uint32Array.prototype.fill = function (value, start, end) {
+          if (value === 0 && start === undefined && end === undefined) wiped.add(this.length);
+          return fill.call(this, value, start, end);
+        };
+        _BLAKE2b.prototype.digestInto = function (out) {
+          if (finalizing) throw error;
+          digestInto.call(this, out);
+        };
+        try {
+          for (const failAt of ['progress', 'finalization']) {
+            const opts = {
+              t: 1,
+              m: 8,
+              p: 1,
+              onProgress(progress: number) {
+                if (failAt === 'progress') throw error;
+                if (progress === 1) finalizing = true;
+              },
+            };
+            for (const derive of [argon2id, argon2idAsync]) {
+              finalizing = false;
+              wiped.clear();
+              await rejects(async () => derive('test password', 'saltsalt', opts), error);
+              eql(wiped.has(8 * 256), true, 'matrix was wiped');
+              eql(wiped.has(3 * 256), true, 'address block was wiped');
+            }
+          }
+        } finally {
+          Uint32Array.prototype.fill = fill;
+          _BLAKE2b.prototype.digestInto = digestInto;
+        }
       });
     for (let i = 0; i < VECTORS.length; i++) {
       const v = VECTORS[i];

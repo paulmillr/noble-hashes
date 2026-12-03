@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { _KangarooTwelve, _KeccakPRG, _ParallelHash } from '../src/sha3-addons.ts';
+import { _KangarooTwelve, _KeccakPRG, _KMAC, _ParallelHash } from '../src/sha3-addons.ts';
 import { bytesToHex, concatBytes, hexToBytes, swap32IfBE, u32, utf8ToBytes } from '../src/utils.ts';
 import { PLATFORMS } from './platform.ts';
 import { jsonGZ, pattern, TYPE_TEST } from './utils.ts';
@@ -231,6 +231,30 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
       }
     });
 
+    it('kmac / tuplehash / parallelhash defaults ignore Object.prototype options', () => {
+      const msg = utf8ToBytes('test');
+      const run = () => [kmac128(msg, msg), tuplehash128([msg]), parallelhash128(msg)];
+      const expected = run();
+      for (const [name, value] of [
+        ['blockLen', 12],
+        ['personalization', utf8ToBytes('evil')],
+      ] as const) {
+        const previous = Object.getOwnPropertyDescriptor(Object.prototype, name);
+        Object.defineProperty(Object.prototype, name, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value,
+        });
+        try {
+          eql(run(), expected, name);
+        } finally {
+          if (previous === undefined) delete (Object.prototype as any)[name];
+          else Object.defineProperty(Object.prototype, name, previous);
+        }
+      }
+    });
+
     it('keccakprg', () => {
       // Generated from test cases of KeccakPRG in XKCP
       const PRG_VECTORS = jsonGZ('vectors/sha3-addon-keccak-prg.json.gz');
@@ -254,6 +278,82 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
       }
     });
 
+    it('Keccak-family constructors accept caller-managed output lengths', () => {
+      const dkLen = 2 ** 29;
+      const opts = { dkLen };
+      for (const hash of [
+        shake128,
+        shake256,
+        cshake128,
+        cshake256,
+        kt128,
+        kt256,
+        turboshake128,
+        turboshake256,
+        parallelhash128,
+        parallelhash256,
+        parallelhash128xof,
+        parallelhash256xof,
+      ]) {
+        throws(() => hash(EMPTY, opts), /fewer than 2\^29 bytes/);
+        const instance = hash.create(opts);
+        eql(instance.outputLen, dkLen);
+        instance.destroy();
+      }
+      for (const mac of [kmac128, kmac256, kmac128xof, kmac256xof]) {
+        const key = Uint8Array.of(1);
+        throws(() => mac(key, EMPTY, opts), /fewer than 2\^29 bytes/);
+        const instance = mac.create(key, opts);
+        eql(instance.outputLen, dkLen);
+        instance.destroy();
+      }
+      for (const hash of [tuplehash128, tuplehash256])
+        throws(() => hash([EMPTY], opts), /fewer than 2\^29 bytes/);
+      const hash = shake128.create(opts).update(Uint8Array.of(1));
+      throws(() => hash.xof(dkLen), /fewer than 2\^29 bytes/);
+      eql(hash.xofInto(new Uint8Array(32)), shake128(Uint8Array.of(1), { dkLen: 32 }));
+      hash.destroy();
+    });
+
+    it('one-shot helpers reject an unusable dkLen before absorbing the message', () => {
+      // A non-bytes message would make update() throw TypeError; RangeError proves the output
+      // length was checked first, so a huge message is never hashed just to fail afterwards.
+      const opts = { dkLen: 2 ** 29 };
+      const bad = 'not bytes' as any;
+      for (const hash of [shake128, shake256, cshake128, kt128, turboshake128, parallelhash128])
+        throws(() => hash(bad, opts), RangeError);
+      for (const mac of [kmac128, kmac256xof])
+        throws(() => mac(Uint8Array.of(1), bad, opts), RangeError);
+      for (const hash of [tuplehash128, tuplehash256])
+        throws(() => hash([EMPTY, bad], opts), RangeError);
+    });
+
+    it('KMAC destroys its one-shot state when update fails', () => {
+      const descriptor = Object.getOwnPropertyDescriptor(_KMAC.prototype, 'destroy');
+      const destroy = _KMAC.prototype.destroy;
+      let wiped = false;
+      _KMAC.prototype.destroy = function () {
+        destroy.call(this);
+        wiped = this.state.every((byte) => byte === 0);
+      };
+      try {
+        throws(() => kmac128(Uint8Array.of(1), null), /Uint8Array/);
+        eql(wiped, true);
+      } finally {
+        if (descriptor) Object.defineProperty(_KMAC.prototype, 'destroy', descriptor);
+        else Reflect.deleteProperty(_KMAC.prototype, 'destroy');
+      }
+    });
+
+    it('keccakprg randomBytes uses the shared allocation limit', () => {
+      const prg = keccakprg();
+      prg.addEntropy(Uint8Array.of(1));
+      throws(() => prg.randomBytes(2 ** 29), /fewer than 2\^29 bytes/);
+      const copy = prg.clone();
+      eql(prg.randomBytes(65537), copy.xofInto(new Uint8Array(65537)));
+      prg.destroy();
+      copy.destroy();
+    });
     it('keccakprg invalid usage', () => {
       throws(() => keccakprg(5));
       throws(() => keccakprg(1605));

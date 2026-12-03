@@ -7,7 +7,10 @@ import {
   aexists,
   ahash,
   aoutput,
+  _checkOutputLength,
   clean,
+  _digestOutput,
+  _hashOnce,
   type CHash,
   type Hash,
   type TArg,
@@ -37,17 +40,34 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
     this.outputLen = this.iHash.outputLen;
     const blockLen = this.blockLen;
     const pad = new Uint8Array(blockLen);
-    // blockLen can be bigger than outputLen
-    pad.set(key.length > blockLen ? hash.create().update(key).digest() : key);
-    for (let i = 0; i < pad.length; i++) pad[i] ^= 0x36;
-    this.iHash.update(pad);
-    // By doing update (processing of the first block) of the outer hash here,
-    // we can re-use it between multiple calls via clone.
-    this.oHash = hash.create() as T;
-    // Undo internal XOR && apply outer XOR
-    for (let i = 0; i < pad.length; i++) pad[i] ^= 0x36 ^ 0x5c;
-    this.oHash.update(pad);
-    clean(pad);
+    let hashedKey: Uint8Array | undefined;
+    let oHash: T | undefined;
+    try {
+      if (key.length > blockLen) {
+        const keyHash = hash.create();
+        try {
+          // Use owned storage so cleanup can wipe the intermediate with custom hash adapters.
+          hashedKey = new Uint8Array(_checkOutputLength(keyHash.outputLen));
+          keyHash.update(key).digestInto(hashedKey);
+        } finally {
+          keyHash.destroy();
+        }
+      }
+      pad.set(hashedKey ?? key);
+      for (let i = 0; i < pad.length; i++) pad[i] ^= 0x36;
+      this.iHash.update(pad);
+      // Absorb the first block now so clones inherit the keyed outer hash.
+      this.oHash = oHash = hash.create() as T;
+      for (let i = 0; i < pad.length; i++) pad[i] ^= 0x36 ^ 0x5c;
+      oHash.update(pad);
+    } catch (error) {
+      this.iHash.destroy();
+      oHash?.destroy();
+      throw error;
+    } finally {
+      clean(pad);
+      if (hashedKey) clean(hashedKey);
+    }
   }
   update(buf: TArg<Uint8Array>): this {
     aexists(this);
@@ -67,13 +87,13 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
     this.destroy();
   }
   digest(): TRet<Uint8Array> {
-    const out = new Uint8Array(this.oHash.outputLen);
-    this.digestInto(out);
-    return out as TRet<Uint8Array>;
+    aexists(this);
+    return _digestOutput(this);
   }
   _cloneInto(to?: _HMAC<T>): _HMAC<T> {
     // Create new instance without calling constructor since the key
     // is already in state and we don't know it.
+    const existing = to;
     to ||= Object.create(Object.getPrototypeOf(this), {});
     const { oHash, iHash, finished, destroyed, blockLen, outputLen, canXOF } = this;
     to = to as this;
@@ -82,8 +102,10 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
     to.blockLen = blockLen;
     to.outputLen = outputLen;
     to.canXOF = canXOF;
-    to.oHash = oHash._cloneInto(to.oHash);
-    to.iHash = iHash._cloneInto(to.iHash);
+    // Only an existing destination has inner hash states to reuse; a fresh clone must not read
+    // `oHash` / `iHash` (a polluted Object.prototype value would reach the inner _cloneInto()).
+    to.oHash = oHash._cloneInto(existing?.oHash);
+    to.iHash = iHash._cloneInto(existing?.iHash);
     return to;
   }
   clone(): _HMAC<T> {
@@ -123,7 +145,7 @@ export const hmac: TRet<HmacFn> = /* @__PURE__ */ (() => {
     hash: TArg<CHash>,
     key: TArg<Uint8Array>,
     message: TArg<Uint8Array>
-  ): TRet<Uint8Array> => new _HMAC<any>(hash, key).update(message).digest()) as TRet<HmacFn>;
+  ): TRet<Uint8Array> => _hashOnce(new _HMAC<any>(hash, key), message)) as TRet<HmacFn>;
   hmac_.create = (hash: TArg<CHash>, key: TArg<Uint8Array>): TRet<_HMAC<any>> =>
     new _HMAC<any>(hash, key) as TRet<_HMAC<any>>;
   return hmac_;

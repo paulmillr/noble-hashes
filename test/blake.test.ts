@@ -282,6 +282,16 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
           ])
         );
       });
+      it('BLAKE3 checks output lengths before allocating', () => {
+        const dkLen = 2 ** 29;
+        const msg = Uint8Array.of(1, 2, 3);
+        throws(() => blake3(msg, { dkLen }), /"outputLen" expected fewer than 2\^29 bytes/);
+        const hash = blake3.create({ dkLen }).update(msg);
+        eql(hash.outputLen, dkLen);
+        throws(() => hash.xof(dkLen), /"bytes" expected fewer than 2\^29 bytes/);
+        eql(hash.xofInto(new Uint8Array(32)), blake3(msg));
+        hash.destroy();
+      });
       it('BLAKE3 keyed state', () => {
         const key = Uint8Array.from(Array.from({ length: 32 }, (_, i) => i + 1));
         const msg = Uint8Array.from([1, 2, 3, 4, 5, 6]);

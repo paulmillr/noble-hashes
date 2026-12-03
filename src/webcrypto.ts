@@ -57,7 +57,7 @@ function createWebHash(name: string, blockLen: number, outputLen: number): TRet<
 
 function ahashWeb(hash: TArg<WebHash>): string {
   ahash(hash as unknown as TArg<CHash>);
-  const name = hash.webCryptoName;
+  const name = Object.prototype.hasOwnProperty.call(hash, 'webCryptoName') && hash.webCryptoName;
   if (typeof name !== 'string') throw new Error('non-web hash');
   return name;
 }
@@ -144,7 +144,7 @@ export const hmac: TRet<WebHmacFn> = /* @__PURE__ */ (() => {
       const wkey = await crypto.importKey(
         'raw',
         key as BufferSource,
-        { name: 'HMAC', hash: hashName },
+        { name: 'HMAC', hash: hashName, length: undefined },
         false,
         ['sign']
       );
@@ -245,7 +245,7 @@ export async function pbkdf2(
 ): Promise<TRet<Uint8Array>> {
   const crypto = _subtle();
   const hashName = ahashWeb(hash);
-  const _opts = checkOpts({ dkLen: 32 }, opts);
+  const _opts = checkOpts({ dkLen: 32 }, opts, 'opts', ['c']);
   const { c, dkLen } = _opts;
   anumber(c, 'c');
   anumber(dkLen, 'dkLen');
@@ -253,10 +253,10 @@ export async function pbkdf2(
   // the process on larger values instead of returning a rejected promise.
   if (c > 0x7fffffff) throw new Error('"c" exceeds WebCrypto backend limit');
   // RFC 8018 §5.2 defines dkLen as a positive integer.
-  if (dkLen < 1) throw new Error('"dkLen" must be >= 1');
+  if (dkLen < 1) throw new RangeError('"dkLen" must be >= 1');
   // SubtleCrypto.deriveBits() accepts an unsigned-long bit count. Byte lengths at or above
   // 2^29 would wrap after multiplication by eight instead of requesting the intended length.
-  if (dkLen >= 2 ** 29) throw new Error('derived key too long');
+  if (dkLen >= 2 ** 29) throw new RangeError('derived key too long');
   const _password = kdfInputToBytes(password, 'password');
   try {
     const saltBytes = kdfInputToBytes(salt, 'salt');

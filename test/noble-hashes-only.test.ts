@@ -2,17 +2,27 @@
 // details that should not leak into shared test helpers reused by other projects
 // such as awasm-noble.
 import { describe, it } from '@paulmillr/jsbt/test.js';
-import { deepStrictEqual as eql, rejects, throws } from 'node:assert';
+import { deepStrictEqual as eql, notDeepStrictEqual, rejects, throws } from 'node:assert';
+import { runInNewContext } from 'node:vm';
 import { HashMD } from '../src/_md.ts';
-import { argon2idAsync } from '../src/argon2.ts';
+import { argon2id, argon2idAsync } from '../src/argon2.ts';
 import { blake256, blake512 } from '../src/blake1.ts';
-import { blake2b } from '../src/blake2.ts';
+import { blake2b, blake2s } from '../src/blake2.ts';
 import { _BLAKE3, blake3 } from '../src/blake3.ts';
 import { expand, hkdf } from '../src/hkdf.ts';
 import { pbkdf2, pbkdf2Async } from '../src/pbkdf2.ts';
-import { scryptAsync } from '../src/scrypt.ts';
+import { scrypt, scryptAsync } from '../src/scrypt.ts';
+import {
+  cshake128,
+  kmac128,
+  kt128,
+  parallelhash128,
+  tuplehash128,
+  turboshake128,
+} from '../src/sha3-addons.ts';
+import { shake128 } from '../src/sha3.ts';
 import { _SHA256, sha256 } from '../src/sha2.ts';
-import { copyBytes, createHasher, hexToBytes, utf8ToBytes } from '../src/utils.ts';
+import { checkOpts, copyBytes, createHasher, hexToBytes, utf8ToBytes } from '../src/utils.ts';
 import * as webcrypto from '../src/webcrypto.ts';
 import { schedulerAbort } from './utils.ts';
 
@@ -20,7 +30,60 @@ describe('noble-hashes only', () => {
   it('HashMD requires family-local clone implementations', () => {
     // A shared clone feedback site becomes megamorphic across state layouts and materializes the
     // get() tuple, leaving chaining state in an allocation the library cannot explicitly wipe.
-    eql(Object.hasOwn(HashMD.prototype, '_cloneInto'), false);
+    eql(Object.prototype.hasOwnProperty.call(HashMD.prototype, '_cloneInto'), false);
+  });
+  it('HashMD validates constructor sizes and isLE', () => {
+    class T extends (HashMD as any) {}
+    for (const isLE of [1, 'true', null, undefined])
+      throws(() => new T(64, 32, 8, isLE), TypeError, String(isLE));
+    throws(() => new T('64', 32, 8, false), TypeError);
+    throws(() => new T(64, null, 8, false), TypeError);
+    throws(() => new T(64, 32, 1.5, false), RangeError);
+    throws(() => new T(-1, 32, 8, false), RangeError);
+  });
+  it('option values use TypeError for wrong types and RangeError for bad values', async () => {
+    const pw = 'password';
+    const salt = 'saltsalt';
+    const a = { t: 1, m: 8, p: 1 };
+    for (const k of ['t', 'm', 'p', 'dkLen', 'maxmem', 'version']) {
+      for (const v of [null, '8', true]) {
+        throws(() => argon2id(pw, salt, { ...a, [k]: v }), TypeError, `${k}=${v}`);
+        await rejects(() => argon2idAsync(pw, salt, { ...a, [k]: v }), TypeError, `${k}=${v}`);
+      }
+      for (const v of [NaN, -1, 1.5])
+        throws(() => argon2id(pw, salt, { ...a, [k]: v }), RangeError, `${k}=${v}`);
+    }
+    throws(() => argon2id(pw, salt, { ...a, dkLen: 3 }), RangeError);
+    throws(() => argon2id(pw, salt, { ...a, p: 0 }), RangeError);
+    throws(() => argon2id(pw, salt, { ...a, m: 7 }), RangeError);
+    throws(() => argon2id(pw, salt, { ...a, version: 0x11 }), RangeError);
+    throws(() => argon2id(pw, salt, { ...a, maxmem: 1024 }), RangeError);
+    throws(() => argon2id(pw, 'short', a), RangeError);
+    throws(() => argon2id(pw, salt, { ...a, onProgress: null as any }), TypeError);
+    const s = { N: 2, r: 1, p: 1 };
+    throws(() => scrypt(pw, salt, { ...s, dkLen: 0 }), RangeError);
+    throws(() => scrypt(pw, salt, { ...s, maxmem: 1 }), RangeError);
+    throws(() => scrypt(pw, salt, { ...s, onProgress: null as any }), TypeError);
+    await rejects(() => scryptAsync(pw, salt, { ...s, onProgress: 1 as any }), TypeError);
+    throws(() => pbkdf2(sha256, pw, salt, { c: 1, dkLen: 0 }), RangeError);
+    await rejects(() => pbkdf2Async(sha256, pw, salt, { c: 1, dkLen: 0 }), RangeError);
+    await rejects(
+      () => webcrypto.pbkdf2(webcrypto.sha256, pw, salt, { c: 1, dkLen: 0 }),
+      RangeError
+    );
+    await rejects(
+      () => webcrypto.pbkdf2(webcrypto.sha256, pw, salt, { c: 1, dkLen: 2 ** 29 }),
+      RangeError
+    );
+    const msg = Uint8Array.of(1);
+    for (const v of [null, '1', true]) {
+      throws(() => turboshake128(msg, { D: v as any }), TypeError, `D=${v}`);
+      throws(() => turboshake128(msg, { dkLen: v as any }), TypeError, `dkLen=${v}`);
+    }
+    for (const v of [0, 0x80, 1.5, NaN, -1])
+      throws(() => turboshake128(msg, { D: v }), RangeError, `D=${v}`);
+    throws(() => turboshake128(msg, { dkLen: 0 }), RangeError);
+    throws(() => kt128(msg, { dkLen: 0 }), RangeError);
   });
   it('HKDF supports cloneable tree hashes', () => {
     const input = Uint8Array.of(1, 2, 3);
@@ -72,6 +135,137 @@ describe('noble-hashes only', () => {
       ],
       [wideExpected, wideExpected]
     );
+  });
+  it('option bags: own keys only, Object.prototype pollution ignored, any prototype', async () => {
+    const msg = Uint8Array.of(1, 2, 3);
+    const b16 = new Uint8Array(16).fill(7);
+    const b32 = new Uint8Array(32).fill(9);
+    type Run = (opts: any) => Uint8Array | Promise<Uint8Array>;
+    // [name, run, required own options, option key, non-default value]
+    const cases: [string, Run, object, string, unknown][] = [
+      ['blake256 salt', (o) => blake256(msg, o), {}, 'salt', b16],
+      ['blake2b key', (o) => blake2b(msg, o), {}, 'key', b32],
+      ['blake2s dkLen', (o) => blake2s(msg, o), {}, 'dkLen', 16],
+      ['blake3 dkLen', (o) => blake3(msg, o), {}, 'dkLen', 64],
+      ['blake3 context', (o) => blake3(msg, o), {}, 'context', b16],
+      ['shake128 dkLen', (o) => shake128(msg, o), {}, 'dkLen', 64],
+      ['cshake128 personalization', (o) => cshake128(msg, o), {}, 'personalization', b16],
+      ['cshake128 NISTfn', (o) => cshake128(msg, o), {}, 'NISTfn', b16],
+      ['kmac128 personalization', (o) => kmac128(b32, msg, o), {}, 'personalization', b16],
+      ['tuplehash128 dkLen', (o) => tuplehash128([msg], o), {}, 'dkLen', 64],
+      ['parallelhash128 blockLen', (o) => parallelhash128(msg, o), {}, 'blockLen', 1],
+      ['turboshake128 D', (o) => turboshake128(msg, o), {}, 'D', 0x0b],
+      ['kt128 personalization', (o) => kt128(msg, o), {}, 'personalization', b16],
+      ['pbkdf2 dkLen', (o) => pbkdf2(sha256, msg, msg, o), { c: 2 }, 'dkLen', 16],
+      ['pbkdf2Async dkLen', (o) => pbkdf2Async(sha256, msg, msg, o), { c: 2 }, 'dkLen', 16],
+      ['scrypt dkLen', (o) => scrypt(msg, msg, o), { N: 16, r: 1, p: 1 }, 'dkLen', 16],
+      ['scryptAsync dkLen', (o) => scryptAsync(msg, msg, o), { N: 16, r: 1, p: 1 }, 'dkLen', 16],
+      ['argon2id key', (o) => argon2id(msg, b16, o), { m: 8, p: 1 }, 'key', b16],
+      ['argon2id t', (o) => argon2id(msg, b16, o), { m: 8, p: 1 }, 't', 1],
+      [
+        'argon2idAsync personalization',
+        (o) => argon2idAsync(msg, b16, o),
+        { t: 1, m: 8, p: 1 },
+        'personalization',
+        b16,
+      ],
+      [
+        'webcrypto.pbkdf2 dkLen',
+        (o) => webcrypto.pbkdf2(webcrypto.sha256, msg, msg, o),
+        { c: 2 },
+        'dkLen',
+        16,
+      ],
+      [
+        'createHasher oid',
+        // Read only the own `oid`: a plain `.oid` lookup on the returned function would itself
+        // see Object.prototype pollution through Function.prototype.
+        (o) => {
+          const h = createHasher(sha256.create, o);
+          return Object.prototype.hasOwnProperty.call(h, 'oid') ? (h.oid as any) : Uint8Array.of();
+        },
+        {},
+        'oid',
+        b16,
+      ],
+    ];
+    for (const [name, run, base, key, value] of cases) {
+      const expDefault = await run({ ...base });
+      const expSet = await run({ ...base, [key]: value });
+      notDeepStrictEqual(expSet, expDefault, name);
+      // (a) Object.prototype pollution of a real option key: ignored, no throw.
+      let res;
+      (Object.prototype as any)[key] = value;
+      try {
+        res = run({ ...base });
+      } finally {
+        delete (Object.prototype as any)[key];
+      }
+      eql(await res, expDefault, name + ' pollution');
+      // (b) value inherited from a non-Object.prototype object: TypeError.
+      const inherited = Object.assign(Object.create({ [key]: value }), base);
+      let err: unknown;
+      try {
+        await run(inherited);
+      } catch (e) {
+        err = e;
+      }
+      if (!(err instanceof TypeError) || !/must be an own property/.test(err.message))
+        throw new Error(name + ' inherited: expected TypeError, got ' + err);
+      // (c) class instance with own field.
+      class Opts {
+        constructor() {
+          Object.assign(this, base, { [key]: value });
+        }
+      }
+      eql(await run(new Opts()), expSet, name + ' class');
+      // (d) object from another realm; (e) null-prototype object.
+      const foreign = Object.assign(runInNewContext('({})'), base, { [key]: value });
+      eql(await run(foreign), expSet, name + ' vm');
+      const nullProto = Object.assign(Object.create(null), base, { [key]: value });
+      eql(await run(nullProto), expSet, name + ' null proto');
+    }
+    // Own getters and non-enumerable own properties are honoured.
+    const getter = Object.defineProperty({}, 'dkLen', { get: () => 64, enumerable: false });
+    eql(blake3(msg, getter), blake3(msg, { dkLen: 64 }));
+    // Exotic built-ins (any realm) are rejected instead of being read as empty options.
+    eql(blake3(msg, new Proxy({ dkLen: 64 }, {})), blake3(msg, { dkLen: 64 }));
+    for (const o of [
+      new Date(),
+      new Map(),
+      new Set(),
+      /x/,
+      new Error('x'),
+      Promise.resolve(),
+      Object(1),
+      Object('s'),
+      new ArrayBuffer(1),
+      (function () {
+        return arguments;
+      })(),
+      runInNewContext('new Map()'),
+    ])
+      throws(() => blake3(msg, o as any), TypeError);
+    // Inherited class-prototype getter is rejected.
+    class Proto {
+      get dkLen() {
+        return 64;
+      }
+    }
+    throws(() => blake3(msg, new Proto() as any), /"dkLen" option must be an own property/);
+    // checkOpts: only known keys are checked; pollution never shows up in the merged result.
+    (Object.prototype as any).dkLen = 1;
+    try {
+      const merged: any = checkOpts({ asyncTick: 10 }, { c: 1 }, 'opts', ['dkLen']);
+      eql({ ...merged }, { asyncTick: 10, c: 1 });
+      eql(merged.dkLen, undefined);
+    } finally {
+      delete (Object.prototype as any).dkLen;
+    }
+    throws(() => checkOpts({ a: 1 }, Object.create({ a: 2 })), TypeError);
+    throws(() => checkOpts({}, Object.create({ b: 2 }), 'opts', ['b']), TypeError);
+    eql({ ...checkOpts({}, Object.create({ x: 2 })) }, {}); // unknown inherited key: not consumed
+    throws(() => checkOpts({}, Uint8Array.of(1) as any), TypeError);
   });
   it('rejects __proto__ option injection', () => {
     const input = Uint8Array.of(1, 2, 3);

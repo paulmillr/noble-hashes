@@ -5,8 +5,8 @@
 import { hmac } from './hmac.ts';
 // prettier-ignore
 import {
-  ahash, anumber,
-  asyncLoop, checkOpts, clean, createView, kdfInputToBytes,
+  ahash, anumber, abytes,
+  asyncLoop, checkOpts, _checkOutputLength, clean, createView, kdfInputToBytes,
   type CHash,
   type Hash,
   type KDFInput,
@@ -17,13 +17,13 @@ import {
 /**
  * PBKDF2 options:
  * * c: iterations, should probably be higher than 100_000
- * * dkLen: desired length of derived key in bytes, must be `>= 1` per RFC 8018 §5.2
+ * * dkLen: desired length of derived key in bytes, from 1 to 2^29 - 1
  * * asyncTick: max time in ms for which async function can block execution
  */
 export type Pbkdf2Opt = {
   /** Iteration count. Higher values increase CPU cost. */
   c: number;
-  /** Desired derived key length in bytes, must be `>= 1` per RFC 8018 §5.2. */
+  /** Desired derived key length in bytes, from 1 to 2^29 - 1, subject to the RFC limit. */
   dkLen?: number;
   /** Max scheduler block time in milliseconds for the async variant. */
   asyncTick?: number;
@@ -33,26 +33,28 @@ function pbkdf2Init(
   hash: TArg<CHash>,
   _password: TArg<KDFInput>,
   _salt: TArg<KDFInput>,
-  _opts: Pbkdf2Opt
+  _opts: Pbkdf2Opt,
+  out?: TArg<Uint8Array>
 ) {
   ahash(hash);
-  const opts = checkOpts({ dkLen: 32, asyncTick: 10 }, _opts);
+  const opts = checkOpts({ dkLen: 32, asyncTick: 10 }, _opts, 'opts', ['c']);
   const { c, dkLen, asyncTick } = opts;
   anumber(c, 'c');
   anumber(dkLen, 'dkLen');
   anumber(asyncTick, 'asyncTick');
   if (c < 1) throw new Error('"c" (iterations) must be >= 1');
   // RFC 8018 §5.2 defines `dkLen` as "a positive integer".
-  if (dkLen < 1) throw new Error('"dkLen" must be >= 1');
+  if (dkLen < 1) throw new RangeError('"dkLen" must be >= 1');
   // RFC 8018 §5.2 step 1 requires rejecting oversize `dkLen`
   // before allocating the destination buffer.
-  if (dkLen > (2 ** 32 - 1) * hash.outputLen) throw new Error('derived key too long');
+  if (dkLen > (2 ** 32 - 1) * hash.outputLen) throw new RangeError('derived key too long');
+  if (!out) _checkOutputLength(dkLen, 'dkLen');
   const p = kdfInputToBytes(_password, 'password');
   try {
     const s = kdfInputToBytes(_salt, 'salt');
     try {
       // DK = PBKDF2(PRF, Password, Salt, c, dkLen);
-      const DK = new Uint8Array(dkLen);
+      const DK = out ?? new Uint8Array(dkLen);
       const { iHash, oHash, outputLen } = hmac.create(hash, p);
       // Drive keyed hashes directly; the wrapper is only needed to initialize their HMAC midstates.
       const u = new Uint8Array(outputLen);
@@ -137,7 +139,34 @@ export function pbkdf2(
   salt: TArg<KDFInput>,
   opts: Pbkdf2Opt
 ): TRet<Uint8Array> {
-  const { c, dkLen, DK, outputLen, eng } = pbkdf2Init(hash, password, salt, opts);
+  return pbkdf2Run(pbkdf2Init(hash, password, salt, opts));
+}
+
+/**
+ * Runs one PBKDF2 iteration per block into a buffer owned and budgeted by scrypt.
+ * @param out - Scrypt's workspace.
+ * @param hash - Hash used by HMAC.
+ * @param password - Password bytes.
+ * @param salt - Salt input.
+ * @internal
+ */
+export function _pbkdf2Into(
+  out: TArg<Uint8Array>,
+  hash: TArg<CHash>,
+  password: TArg<Uint8Array>,
+  salt: TArg<KDFInput>
+): void {
+  abytes(out);
+  pbkdf2Run(pbkdf2Init(hash, password, salt, { c: 1, dkLen: out.length }, out));
+}
+
+function pbkdf2Run({
+  c,
+  dkLen,
+  DK,
+  outputLen,
+  eng,
+}: ReturnType<typeof pbkdf2Init>): TRet<Uint8Array> {
   // DK = T1 + T2 + ⋯ + Tdklen/hlen
   for (let ti = 1, pos = 0; pos < dkLen; ti++, pos += outputLen) {
     // Ti = F(Password, Salt, c, i)

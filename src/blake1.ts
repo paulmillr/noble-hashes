@@ -85,7 +85,7 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
     constants: Uint32Array,
     opts: BlakeOpts = {}
   ) {
-    opts = checkOpts({}, opts);
+    opts = checkOpts({}, opts, 'opts', ['salt']);
     const { salt } = opts;
     this.blockLen = blockLen;
     this.outputLen = outputLen;

@@ -202,7 +202,13 @@ export function testUltra(
 
     if (cshake128)
       serial('cSHAKE customization >2^32 bits (GH-101)', () => {
-        const rng = cshake128(Uint8Array.of(), { dkLen: 536_871_912 + 1000 });
+        const rng = new Uint8Array(536_871_912 + 1000);
+        const hash = cshake128.create();
+        try {
+          hash.xofInto(rng);
+        } finally {
+          hash.destroy();
+        }
         const S = rng.subarray(0, 536_871_912);
         const data = rng.subarray(536_871_912);
         const res = cshake128(data, { personalization: S, dkLen: 32 });
