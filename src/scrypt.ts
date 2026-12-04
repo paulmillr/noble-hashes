@@ -5,16 +5,7 @@
 import { pbkdf2, _pbkdf2Into } from './pbkdf2.ts';
 import { sha256 } from './sha2.ts';
 // prettier-ignore
-import {
-  abytes, anumber, asyncLoop,
-  checkOpts, _checkOutputLength, clean, copyBytes, kdfInputToBytes,
-  rotl,
-  swap32IfBE,
-  u32,
-  type KDFInput,
-  type TArg,
-  type TRet
-} from './utils.ts';
+import { abytes, anumber, asyncLoop, checkOpts, _checkOutputLength, clean, copyBytes, kdfInputToBytes, rotl, swap32IfBE, u32, type KDFInput } from './utils.ts';
 
 // The main Scrypt loop: uses Salsa extensively.
 // Six versions of the function were tried, this is the fastest one.
@@ -23,11 +14,11 @@ import {
 // The local `y*` snapshot keeps the xor input stable even when `out` aliases `prev` or `input`.
 // prettier-ignore
 function XorAndSalsa(
-  prev: TArg<Uint32Array>,
+  prev: Uint32Array,
   pi: number,
-  input: TArg<Uint32Array>,
+  input: Uint32Array,
   ii: number,
-  out: TArg<Uint32Array>,
+  out: Uint32Array,
   oi: number
 ) {
   // Based on https://cr.yp.to/salsa20.html and RFC 7914's Salsa20/8 core.
@@ -75,13 +66,7 @@ function XorAndSalsa(
   out[oi++] = (y14 + x14) | 0; out[oi++] = (y15 + x15) | 0;
 }
 
-function BlockMix(
-  input: TArg<Uint32Array>,
-  ii: number,
-  out: TArg<Uint32Array>,
-  oi: number,
-  r: number
-) {
+function BlockMix(input: Uint32Array, ii: number, out: Uint32Array, oi: number, r: number) {
   // The block B is `r` 128-byte chunks, i.e. `2r` 16-word (64-byte) Salsa blocks.
   let head = oi + 0;
   let tail = oi + 16 * r;
@@ -133,7 +118,7 @@ export type ScryptOpts = {
 };
 
 // Common prologue and epilogue for sync/async functions
-function scryptInit(password: TArg<KDFInput>, salt: TArg<KDFInput>, _opts?: ScryptOpts) {
+function scryptInit(password: KDFInput, salt: KDFInput, _opts?: ScryptOpts) {
   const opts = checkOpts(
     {
       dkLen: 32,
@@ -228,12 +213,12 @@ function scryptInit(password: TArg<KDFInput>, salt: TArg<KDFInput>, _opts?: Scry
 }
 
 function scryptOutput(
-  pwd: TArg<Uint8Array>,
+  pwd: Uint8Array,
   dkLen: number,
-  B: TArg<Uint8Array>,
-  V: TArg<Uint32Array>,
-  tmp: TArg<Uint32Array>
-): TRet<Uint8Array> {
+  B: Uint8Array,
+  V: Uint32Array,
+  tmp: Uint32Array
+): Uint8Array<ArrayBuffer> {
   // Shared final PBKDF2-and-cleanup step: keep the derived key, wipe the scrypt workspace
   // and the password snapshot.
   try {
@@ -275,10 +260,10 @@ function scryptOutput(
  * ```
  */
 export function scrypt(
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
+  password: KDFInput,
+  salt: KDFInput,
   opts: ScryptOpts
-): TRet<Uint8Array> {
+): Uint8Array<ArrayBuffer> {
   const { N, r, p, dkLen, blockSize32, V, B32, B, tmp, pwd, blockMixCb } = scryptInit(
     password,
     salt,
@@ -345,10 +330,10 @@ export function scrypt(
  * ```
  */
 export async function scryptAsync(
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
+  password: KDFInput,
+  salt: KDFInput,
   opts: ScryptOpts
-): Promise<TRet<Uint8Array>> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const { N, r, p, dkLen, blockSize32, V, B32, B, tmp, pwd, blockMixCb, asyncTick } = scryptInit(
     password,
     salt,

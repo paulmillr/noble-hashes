@@ -4,7 +4,7 @@
  * @module
  */
 import { hmac, type _HMAC } from './hmac.ts';
-import { abytes, ahash, anumber, type CHash, clean, type TArg, type TRet } from './utils.ts';
+import { abytes, ahash, anumber, type CHash, clean } from './utils.ts';
 
 /**
  * HKDF-extract from spec. Less important part. `HKDF-Extract(IKM, salt) -> PRK`
@@ -22,11 +22,7 @@ import { abytes, ahash, anumber, type CHash, clean, type TArg, type TRet } from 
  * extract(sha256, new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]));
  * ```
  */
-export function extract(
-  hash: TArg<CHash>,
-  ikm: TArg<Uint8Array>,
-  salt?: TArg<Uint8Array>
-): TRet<Uint8Array> {
+export function extract(hash: CHash, ikm: Uint8Array, salt?: Uint8Array): Uint8Array<ArrayBuffer> {
   ahash(hash);
   // NOTE: some libraries treat zero-length array as 'not provided';
   // we don't, since we have undefined as 'not provided'
@@ -62,12 +58,12 @@ const EMPTY_BUFFER = /* @__PURE__ */ Uint8Array.of();
  * ```
  */
 export function expand(
-  hash: TArg<CHash>,
-  prk: TArg<Uint8Array>,
-  info?: TArg<Uint8Array>,
+  hash: CHash,
+  prk: Uint8Array,
+  info?: Uint8Array,
   length: number = 32,
   _recycled?: _HMAC<any>
-): TRet<Uint8Array> {
+): Uint8Array<ArrayBuffer> {
   ahash(hash);
   anumber(length, 'length');
   abytes(prk, undefined, 'prk');
@@ -81,7 +77,7 @@ export function expand(
   else abytes(info, undefined, 'info');
   if (!blocks) {
     if (_recycled) clean(prk); // Full hkdf() owns this intermediate PRK.
-    return new Uint8Array() as TRet<Uint8Array>;
+    return new Uint8Array();
   }
   // first L(ength) octets of T
   // The private PRK can become both T and a one-block result after HMAC consumes the key.
@@ -113,12 +109,12 @@ export function expand(
   if (T !== okm) clean(T); // Wipe private T/PRK; standalone preserves caller-owned PRK.
   clean(HKDF_COUNTER);
   // Exact fit: return without the extra copy.
-  if (length === okm.length) return okm as TRet<Uint8Array>;
+  if (length === okm.length) return okm as Uint8Array<ArrayBuffer>;
   // Copy the requested prefix, then wipe the full buffer: its tail holds
   // up to HashLen-1 bytes of derived key material past `length`.
   const res = okm.slice(0, length);
   clean(okm);
-  return res as TRet<Uint8Array>;
+  return res;
 }
 
 /**
@@ -146,12 +142,12 @@ export function expand(
  * ```
  */
 export const hkdf = (
-  hash: TArg<CHash>,
-  ikm: TArg<Uint8Array>,
-  salt: TArg<Uint8Array | undefined>,
-  info: TArg<Uint8Array | undefined>,
+  hash: CHash,
+  ikm: Uint8Array,
+  salt: Uint8Array | undefined,
+  info: Uint8Array | undefined,
   length: number
-): TRet<Uint8Array> => {
+): Uint8Array<ArrayBuffer> => {
   ahash(hash);
   // `length` is required here: `undefined` would otherwise pick expand()'s default.
   anumber(length, 'length');

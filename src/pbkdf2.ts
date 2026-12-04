@@ -4,15 +4,7 @@
  */
 import { hmac } from './hmac.ts';
 // prettier-ignore
-import {
-  ahash, anumber, abytes,
-  asyncLoop, checkOpts, _checkOutputLength, clean, createView, kdfInputToBytes,
-  type CHash,
-  type Hash,
-  type KDFInput,
-  type TArg,
-  type TRet
-} from './utils.ts';
+import { ahash, anumber, abytes, asyncLoop, checkOpts, _checkOutputLength, clean, createView, kdfInputToBytes, type CHash, type Hash, type KDFInput } from './utils.ts';
 
 /**
  * PBKDF2 options:
@@ -30,11 +22,11 @@ export type Pbkdf2Opt = {
 };
 // Common validation and per-call state setup for sync/async functions.
 function pbkdf2Init(
-  hash: TArg<CHash>,
-  _password: TArg<KDFInput>,
-  _salt: TArg<KDFInput>,
+  hash: CHash,
+  _password: KDFInput,
+  _salt: KDFInput,
   _opts: Pbkdf2Opt,
-  out?: TArg<Uint8Array>
+  out?: Uint8Array
 ) {
   ahash(hash);
   const opts = checkOpts({ dkLen: 32, asyncTick: 10 }, _opts, 'opts', ['c']);
@@ -71,12 +63,7 @@ function pbkdf2Init(
 
 // Per-call PRF driver writes U1 into both `u` and `Ti`, then later digests into `u`;
 // shared by the sync and async variants.
-function pbkdf2Engine(
-  iHash: TArg<Hash<any>>,
-  oHash: TArg<Hash<any>>,
-  salt: TArg<Uint8Array>,
-  u: TArg<Uint8Array>
-) {
+function pbkdf2Engine(iHash: Hash<any>, oHash: Hash<any>, salt: Uint8Array, u: Uint8Array) {
   const counter = new Uint8Array(4);
   const view = createView(counter);
   // Full clones retain tree/config state; absorb salt before async yields without cloning input.
@@ -87,21 +74,21 @@ function pbkdf2Engine(
   const iClone = iHash._cloneInto; // Capture before mixed feedback can materialize state tuples.
   const oClone = oHash._cloneInto;
   return {
-    u1: (ti: number, Ti: TArg<Uint8Array>) => {
+    u1: (ti: number, Ti: Uint8Array) => {
       view.setInt32(0, ti, false);
       salted._cloneInto(work).update(counter).digestInto(u);
       oHash._cloneInto(work).update(u).digestInto(u);
       Ti.set(u.subarray(0, Ti.length));
     },
     // Whole `F` inner loop for the sync variant: one optimized function owns the hot loop.
-    rounds: (c: number, Ti: TArg<Uint8Array>) => {
+    rounds: (c: number, Ti: Uint8Array) => {
       for (let ui = 1; ui < c; ui++) {
         iClone.call(iHash, work).update(u).digestInto(u);
         oClone.call(oHash, work).update(u).digestInto(u);
         for (let i = 0; i < Ti.length; i++) Ti[i] ^= u[i];
       }
     },
-    output: (DK: TArg<Uint8Array>): TRet<Uint8Array> => {
+    output: (DK: Uint8Array): Uint8Array<ArrayBuffer> => {
       // Keyed templates and derived worker states are secret material.
       iHash.destroy();
       oHash.destroy();
@@ -110,7 +97,7 @@ function pbkdf2Engine(
       // Shared sync/async cleanup point: wipe transient PRF state
       // while preserving the derived key buffer.
       clean(u);
-      return DK as TRet<Uint8Array>;
+      return DK as Uint8Array<ArrayBuffer>;
     },
   };
 }
@@ -134,11 +121,11 @@ function pbkdf2Engine(
  * ```
  */
 export function pbkdf2(
-  hash: TArg<CHash>,
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
+  hash: CHash,
+  password: KDFInput,
+  salt: KDFInput,
   opts: Pbkdf2Opt
-): TRet<Uint8Array> {
+): Uint8Array<ArrayBuffer> {
   return pbkdf2Run(pbkdf2Init(hash, password, salt, opts));
 }
 
@@ -151,10 +138,10 @@ export function pbkdf2(
  * @internal
  */
 export function _pbkdf2Into(
-  out: TArg<Uint8Array>,
-  hash: TArg<CHash>,
-  password: TArg<Uint8Array>,
-  salt: TArg<KDFInput>
+  out: Uint8Array,
+  hash: CHash,
+  password: Uint8Array,
+  salt: KDFInput
 ): void {
   abytes(out);
   pbkdf2Run(pbkdf2Init(hash, password, salt, { c: 1, dkLen: out.length }, out));
@@ -166,7 +153,7 @@ function pbkdf2Run({
   DK,
   outputLen,
   eng,
-}: ReturnType<typeof pbkdf2Init>): TRet<Uint8Array> {
+}: ReturnType<typeof pbkdf2Init>): Uint8Array<ArrayBuffer> {
   // DK = T1 + T2 + ⋯ + Tdklen/hlen
   for (let ti = 1, pos = 0; pos < dkLen; ti++, pos += outputLen) {
     // Ti = F(Password, Salt, c, i)
@@ -214,11 +201,11 @@ function pbkdf2Run({
  * ```
  */
 export async function pbkdf2Async(
-  hash: TArg<CHash>,
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
+  hash: CHash,
+  password: KDFInput,
+  salt: KDFInput,
   opts: Pbkdf2Opt
-): Promise<TRet<Uint8Array>> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const { c, dkLen, asyncTick, DK, outputLen, eng } = pbkdf2Init(hash, password, salt, opts);
   // Reuse normal state destruction, then wipe the incomplete output if a host yield aborts.
   const abort = () => {

@@ -7,17 +7,7 @@ import { BSIGMA, G1s, G2s } from './_blake.ts';
 import { SHA256_IV } from './_md.ts';
 import * as u64 from './_u64.ts';
 // prettier-ignore
-import {
-  abytes, aexists, anumber, aoutput,
-  checkOpts,
-  clean, copyBytes, createHasher,
-  swap32IfBE, swap8IfBE,
-  u32,
-  type CHash,
-  type Hash,
-  type TArg,
-  type TRet
-} from './utils.ts';
+import { abytes, aexists, anumber, aoutput, checkOpts, clean, copyBytes, createHasher, swap32IfBE, swap8IfBE, u32, type CHash, type Hash } from './utils.ts';
 
 // Unrealized speed-up: G1b/G2b call the tiny u64.* helpers (rotations, split adds) across
 // the module boundary, which V8 does not inline — u64.add's {h,l} return even allocates
@@ -53,7 +43,7 @@ const B2B_IV = /* @__PURE__ */ Uint32Array.from([
 const BBUF = /* @__PURE__ */ new Uint32Array(32);
 
 // BLAKE2b G mix split into two half-rounds over LE u32 low/high limbs.
-function G1b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>, x: number) {
+function G1b(a: number, b: number, c: number, d: number, msg: Uint32Array, x: number) {
   // NOTE: V is LE here
   const Xl = msg[x], Xh = msg[x + 1]; // prettier-ignore
   let Al = BBUF[2 * a], Ah = BBUF[2 * a + 1]; // prettier-ignore
@@ -86,7 +76,7 @@ function G1b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>,
 }
 
 // Second half-round of the same LE-limb BLAKE2b G mix; `x` is the message word offset.
-function G2b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>, x: number) {
+function G2b(a: number, b: number, c: number, d: number, msg: Uint32Array, x: number) {
   // NOTE: V is LE here
   const Xl = msg[x], Xh = msg[x + 1]; // prettier-ignore
   let Al = BBUF[2 * a], Ah = BBUF[2 * a + 1]; // prettier-ignore
@@ -120,7 +110,7 @@ function G2b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>,
 
 function checkBlake2Opts(
   outputLen: number,
-  opts: TArg<Blake2Opts | undefined> = {},
+  opts: Blake2Opts | undefined = {},
   keyLen: number,
   saltLen: number,
   persLen: number
@@ -162,7 +152,7 @@ export abstract class _BLAKE2<T extends _BLAKE2<T>> implements Hash<T> {
     this.buffer = new Uint8Array(blockLen);
     this.buffer32 = u32(this.buffer);
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     aexists(this);
     abytes(data);
     // Main difference with other hashes: there is flag for last block,
@@ -203,7 +193,7 @@ export abstract class _BLAKE2<T extends _BLAKE2<T>> implements Hash<T> {
     }
     return this;
   }
-  digestInto(out: TArg<Uint8Array>): void {
+  digestInto(out: Uint8Array): void {
     aexists(this);
     aoutput(out, this);
     // Reject unaligned views explicitly instead of hiding them behind a full scratch copy.
@@ -227,13 +217,13 @@ export abstract class _BLAKE2<T extends _BLAKE2<T>> implements Hash<T> {
     const word = state[full];
     for (let i = 0; i < tail; i++) out[off + i] = word >>> (8 * i);
   }
-  digest(): TRet<Uint8Array> {
+  digest(): Uint8Array<ArrayBuffer> {
     const { buffer, outputLen } = this;
     this.digestInto(buffer);
     // Return a copy so callers do not alias the instance scratch buffer used during finalization.
     const res = buffer.slice(0, outputLen);
     this.destroy();
-    return res as TRet<Uint8Array>;
+    return res;
   }
   _cloneInto(to?: T): T {
     const { buffer, length, finished, destroyed, outputLen, pos } = this;
@@ -439,7 +429,7 @@ export class _BLAKE2b extends _BLAKE2<_BLAKE2b> {
  * });
  * ```
  */
-export const blake2b: TRet<CHash<_BLAKE2b, Blake2Opts>> = /* @__PURE__ */ createHasher(
+export const blake2b: CHash<_BLAKE2b, Blake2Opts> = /* @__PURE__ */ createHasher(
   (opts) => new _BLAKE2b(opts)
 );
 
@@ -498,7 +488,7 @@ export type _Num16 = {
  */
 // prettier-ignore
 export function _compress(
-  s: TArg<Uint8Array>, offset: number, msg: TArg<Uint32Array>, rounds: number,
+  s: Uint8Array, offset: number, msg: Uint32Array, rounds: number,
   v0: number, v1: number, v2: number, v3: number, v4: number, v5: number, v6: number, v7: number,
   v8: number, v9: number, v10: number, v11: number, v12: number, v13: number, v14: number, v15: number,
 ): _Num16 {
@@ -645,6 +635,6 @@ export class _BLAKE2s extends _BLAKE2<_BLAKE2s> {
  * });
  * ```
  */
-export const blake2s: TRet<CHash<_BLAKE2s, Blake2Opts>> = /* @__PURE__ */ createHasher(
+export const blake2s: CHash<_BLAKE2s, Blake2Opts> = /* @__PURE__ */ createHasher(
   (opts) => new _BLAKE2s(opts)
 );

@@ -28,8 +28,6 @@ import {
   type KDFInput,
   kdfInputToBytes,
   type PRG,
-  type TArg,
-  type TRet,
   u32,
 } from './utils.ts';
 
@@ -51,14 +49,14 @@ function encodeBytes(n: number | bigint): number[] {
 }
 
 // left_encode(n): byte count is prepended.
-function leftEncode(n: number | bigint): TRet<Uint8Array> {
+function leftEncode(n: number | bigint): Uint8Array<ArrayBuffer> {
   const res = encodeBytes(n);
   res.unshift(res.length);
   return new Uint8Array(res);
 }
 
 // right_encode(n): byte count is appended.
-function rightEncode(n: number | bigint): TRet<Uint8Array> {
+function rightEncode(n: number | bigint): Uint8Array<ArrayBuffer> {
   const res = encodeBytes(n);
   res.push(res.length);
   return new Uint8Array(res);
@@ -70,7 +68,7 @@ function chooseLen(opts: ShakeOpts, outputLen: number): number {
   return opts.dkLen === undefined ? outputLen : opts.dkLen;
 }
 
-const abytesOrZero = (buf?: TArg<Uint8Array>, title = '') => {
+const abytesOrZero = (buf?: Uint8Array, title = '') => {
   if (buf === undefined) return EMPTY_BUFFER;
   abytes(buf, undefined, title);
   return buf;
@@ -96,7 +94,7 @@ export type cShakeOpts = ShakeOpts & {
 // to a rate boundary. Encode and pad inplace to avoid unneccesary memory copies/slices so we
 // don't need to zero them later. `rate` is the current cSHAKE/KMAC/TupleHash/ParallelHash
 // block length.
-function bytepadUpdate(h: TArg<Keccak>, ...chunks: TArg<Uint8Array[]>): TRet<Keccak> {
+function bytepadUpdate(h: Keccak, ...chunks: Uint8Array[]): Keccak {
   const hash = h as Keccak;
   const blockLenBytes = leftEncode(hash.blockLen);
   hash.update(blockLenBytes);
@@ -106,12 +104,12 @@ function bytepadUpdate(h: TArg<Keccak>, ...chunks: TArg<Uint8Array[]>): TRet<Kec
     totalLen += chunk.length;
   }
   hash.update(getPadding(totalLen, hash.blockLen));
-  return hash as TRet<Keccak>;
+  return hash;
 }
 
 // Personalization
-function cshakePers(h: TArg<Keccak>, opts: TArg<cShakeOpts> = {}): TRet<Keccak> {
-  const hash = h as TRet<Keccak>;
+function cshakePers(h: Keccak, opts: cShakeOpts = {}): Keccak {
+  const hash = h;
   opts = checkOpts({}, opts, 'opts', ['personalization', 'NISTfn']);
   if (opts.personalization === undefined && opts.NISTfn === undefined) return hash;
   // bytepad(encode_string(N) || encode_string(S), rate)
@@ -130,8 +128,8 @@ const gencShake = (
   suffix: number,
   blockLen: number,
   outputLen: number
-): TRet<CHashXOF<Keccak, cShakeOpts>> =>
-  createHasher<Keccak, cShakeOpts>((opts: TArg<cShakeOpts> = {}) =>
+): CHashXOF<Keccak, cShakeOpts> =>
+  createHasher<Keccak, cShakeOpts>((opts: cShakeOpts = {}) =>
     cshakePers(new Keccak(blockLen, suffix, chooseLen(opts, outputLen), true), opts)
   );
 
@@ -143,7 +141,7 @@ export type ITupleHash = {
    * @param opts - TupleHash output and personalization options. See {@link cShakeOpts}.
    * @returns Digest bytes.
    */
-  (messages: TArg<Uint8Array[]>, opts?: cShakeOpts): TRet<Uint8Array>;
+  (messages: Uint8Array[], opts?: cShakeOpts): Uint8Array<ArrayBuffer>;
   /**
    * Creates an incremental TupleHash state.
    * @param opts - TupleHash output and personalization options. See {@link cShakeOpts}.
@@ -182,11 +180,7 @@ export type ITupleHash = {
  * });
  * ```
  */
-export const cshake128: TRet<CHashXOF<Keccak, cShakeOpts>> = /* @__PURE__ */ gencShake(
-  0x1f,
-  168,
-  16
-);
+export const cshake128: CHashXOF<Keccak, cShakeOpts> = /* @__PURE__ */ gencShake(0x1f, 168, 16);
 /**
  * 256-bit NIST cSHAKE XOF.
  * @param msg - message bytes to hash
@@ -201,11 +195,7 @@ export const cshake128: TRet<CHashXOF<Keccak, cShakeOpts>> = /* @__PURE__ */ gen
  * cshake256(new Uint8Array([1, 2, 3]), { dkLen: 64 });
  * ```
  */
-export const cshake256: TRet<CHashXOF<Keccak, cShakeOpts>> = /* @__PURE__ */ gencShake(
-  0x1f,
-  136,
-  32
-);
+export const cshake256: CHashXOF<Keccak, cShakeOpts> = /* @__PURE__ */ gencShake(0x1f, 136, 32);
 
 /**
  * Internal KMAC class.
@@ -217,7 +207,7 @@ export class _KMAC extends Keccak implements HashXOF<_KMAC> {
     blockLen: number,
     outputLen: number,
     enableXOF: boolean,
-    key: TArg<Uint8Array>,
+    key: Uint8Array,
     opts: cShakeOpts = {}
   ) {
     super(blockLen, 0x1f, outputLen, enableXOF);
@@ -253,22 +243,19 @@ export class _KMAC extends Keccak implements HashXOF<_KMAC> {
   }
 }
 
-function genKmac(blockLen: number, outputLen: number, xof = false): TRet<IKMAC> {
+function genKmac(blockLen: number, outputLen: number, xof = false): IKMAC {
   // One-shot XOF wrappers still finalize via `.digest()` because `_KMAC`
   // already bakes the requested output length into the state.
-  const kmac = (
-    key: TArg<Uint8Array>,
-    message: TArg<Uint8Array>,
-    opts?: TArg<cShakeOpts>
-  ): TRet<Uint8Array> => _hashOnce(kmac.create(key, opts), message);
-  kmac.create = (key: TArg<Uint8Array>, opts: TArg<cShakeOpts> = {}) =>
+  const kmac = (key: Uint8Array, message: Uint8Array, opts?: cShakeOpts): Uint8Array<ArrayBuffer> =>
+    _hashOnce(kmac.create(key, opts), message);
+  kmac.create = (key: Uint8Array, opts: cShakeOpts = {}) =>
     new _KMAC(blockLen, chooseLen(opts, outputLen), xof, key, opts);
   // Same metadata + freeze as `createHasher()` wrappers, so duck-typed
   // consumers (e.g. `ahash()`) treat all wrappers alike.
   kmac.outputLen = outputLen;
   kmac.blockLen = blockLen;
   kmac.canXOF = xof;
-  return Object.freeze(kmac) as TRet<IKMAC>;
+  return Object.freeze(kmac);
 }
 
 /** KMAC callable interface. */
@@ -280,14 +267,14 @@ export type IKMAC = {
    * @param opts - KMAC output and personalization options. See {@link cShakeOpts}.
    * @returns Authentication tag bytes.
    */
-  (key: TArg<Uint8Array>, message: TArg<Uint8Array>, opts?: cShakeOpts): TRet<Uint8Array>;
+  (key: Uint8Array, message: Uint8Array, opts?: cShakeOpts): Uint8Array<ArrayBuffer>;
   /**
    * Creates an incremental KMAC state.
    * @param key - Secret key bytes.
    * @param opts - KMAC output and personalization options. See {@link cShakeOpts}.
    * @returns Stateful KMAC instance.
    */
-  create(key: TArg<Uint8Array>, opts?: cShakeOpts): _KMAC;
+  create(key: Uint8Array, opts?: cShakeOpts): _KMAC;
   /** Default tag size in bytes. */
   outputLen: number;
   /** Input block size in bytes. */
@@ -320,7 +307,7 @@ export type IKMAC = {
  * kmac128.create(key, { dkLen: 32 }).update(message).digestInto(out);
  * ```
  */
-export const kmac128: TRet<IKMAC> = /* @__PURE__ */ genKmac(168, 16);
+export const kmac128: IKMAC = /* @__PURE__ */ genKmac(168, 16);
 /**
  * 256-bit Keccak MAC.
  * @param key - MAC key bytes
@@ -334,7 +321,7 @@ export const kmac128: TRet<IKMAC> = /* @__PURE__ */ genKmac(168, 16);
  * kmac256(new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]));
  * ```
  */
-export const kmac256: TRet<IKMAC> = /* @__PURE__ */ genKmac(136, 32);
+export const kmac256: IKMAC = /* @__PURE__ */ genKmac(136, 32);
 /**
  * 128-bit Keccak-MAC XOF.
  * @param key - MAC key bytes
@@ -348,7 +335,7 @@ export const kmac256: TRet<IKMAC> = /* @__PURE__ */ genKmac(136, 32);
  * kmac128xof(new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]), { dkLen: 32 });
  * ```
  */
-export const kmac128xof: TRet<IKMAC> = /* @__PURE__ */ genKmac(168, 16, true);
+export const kmac128xof: IKMAC = /* @__PURE__ */ genKmac(168, 16, true);
 /**
  * 256-bit Keccak-MAC XOF.
  * @param key - MAC key bytes
@@ -362,7 +349,7 @@ export const kmac128xof: TRet<IKMAC> = /* @__PURE__ */ genKmac(168, 16, true);
  * kmac256xof(new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6]), { dkLen: 64 });
  * ```
  */
-export const kmac256xof: TRet<IKMAC> = /* @__PURE__ */ genKmac(136, 32, true);
+export const kmac256xof: IKMAC = /* @__PURE__ */ genKmac(136, 32, true);
 
 /**
  * Internal TupleHash class for byte-array tuple elements.
@@ -379,7 +366,7 @@ export class _TupleHash extends Keccak implements HashXOF<_TupleHash> {
     cshakePers(this, { NISTfn: 'TupleHash', personalization: opts.personalization });
     this.tupleMode = true;
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     if (!this.tupleMode) return super.update(data) as this;
     abytes(data);
     // SP 800-185 encodes each tuple element as
@@ -406,10 +393,10 @@ export class _TupleHash extends Keccak implements HashXOF<_TupleHash> {
   }
 }
 
-function genTuple(blockLen: number, outputLen: number, xof = false): TRet<ITupleHash> {
+function genTuple(blockLen: number, outputLen: number, xof = false): ITupleHash {
   // One-shot XOF wrappers still use `.digest()` because `_TupleHash` stores
   // the requested output length in the state itself.
-  const tuple = (messages: TArg<Uint8Array[]>, opts?: TArg<cShakeOpts>): TRet<Uint8Array> => {
+  const tuple = (messages: Uint8Array[], opts?: cShakeOpts): Uint8Array<ArrayBuffer> => {
     if (!Array.isArray(messages)) throw new Error('expected array of messages');
     const h = tuple.create(opts);
     try {
@@ -422,14 +409,14 @@ function genTuple(blockLen: number, outputLen: number, xof = false): TRet<ITuple
       throw error;
     }
   };
-  tuple.create = (opts: TArg<cShakeOpts> = {}) =>
+  tuple.create = (opts: cShakeOpts = {}) =>
     new _TupleHash(blockLen, chooseLen(opts, outputLen), xof, opts);
   // Keep the rate available to callers. HMAC and KDFs require byte-stream update semantics.
   tuple.outputLen = outputLen;
   tuple.blockLen = blockLen;
   tuple.tupleMode = true as const;
   tuple.canXOF = xof;
-  return Object.freeze(tuple) as TRet<ITupleHash>;
+  return Object.freeze(tuple);
 }
 
 /**
@@ -444,7 +431,7 @@ function genTuple(blockLen: number, outputLen: number, xof = false): TRet<ITuple
  * tuplehash128([new Uint8Array([1]), new Uint8Array([2])]);
  * ```
  */
-export const tuplehash128: TRet<ITupleHash> = /* @__PURE__ */ genTuple(168, 16);
+export const tuplehash128: ITupleHash = /* @__PURE__ */ genTuple(168, 16);
 /**
  * 256-bit TupleHASH. `tuple(['ab', 'cd']) != tuple(['a', 'bcd'])`.
  * @param messages - ordered byte-array tuple
@@ -457,7 +444,7 @@ export const tuplehash128: TRet<ITupleHash> = /* @__PURE__ */ genTuple(168, 16);
  * tuplehash256([new Uint8Array([1]), new Uint8Array([2])]);
  * ```
  */
-export const tuplehash256: TRet<ITupleHash> = /* @__PURE__ */ genTuple(136, 32);
+export const tuplehash256: ITupleHash = /* @__PURE__ */ genTuple(136, 32);
 /**
  * 128-bit TupleHASH XOF.
  * @param messages - ordered byte-array tuple
@@ -470,7 +457,7 @@ export const tuplehash256: TRet<ITupleHash> = /* @__PURE__ */ genTuple(136, 32);
  * tuplehash128xof([new Uint8Array([1]), new Uint8Array([2])], { dkLen: 32 });
  * ```
  */
-export const tuplehash128xof: TRet<ITupleHash> = /* @__PURE__ */ genTuple(168, 16, true);
+export const tuplehash128xof: ITupleHash = /* @__PURE__ */ genTuple(168, 16, true);
 /**
  * 256-bit TupleHASH XOF.
  * @param messages - ordered byte-array tuple
@@ -483,7 +470,7 @@ export const tuplehash128xof: TRet<ITupleHash> = /* @__PURE__ */ genTuple(168, 1
  * tuplehash256xof([new Uint8Array([1]), new Uint8Array([2])], { dkLen: 64 });
  * ```
  */
-export const tuplehash256xof: TRet<ITupleHash> = /* @__PURE__ */ genTuple(136, 32, true);
+export const tuplehash256xof: ITupleHash = /* @__PURE__ */ genTuple(136, 32, true);
 
 // Same as K12/M14, but without speedup for inputs less 8kb,
 // reduced number of rounds and simpler.
@@ -534,7 +521,7 @@ export class _ParallelHash extends Keccak implements HashXOF<_ParallelHash> {
     super.update(cv);
     this.chunksDone++;
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     if (!this.leafMode) return super.update(data) as this;
     aexists(this);
     abytes(data);
@@ -616,10 +603,10 @@ function genPrl(
   outputLen: number,
   leaf: ReturnType<typeof gencShake>,
   xof = false
-): TRet<CHashXOF<Keccak, ParallelOpts>> {
-  const parallel = (message: TArg<Uint8Array>, opts?: TArg<ParallelOpts>): TRet<Uint8Array> =>
+): CHashXOF<Keccak, ParallelOpts> {
+  const parallel = (message: Uint8Array, opts?: ParallelOpts): Uint8Array<ArrayBuffer> =>
     _hashOnce(parallel.create(opts), message);
-  parallel.create = (opts: TArg<ParallelOpts> = {}) =>
+  parallel.create = (opts: ParallelOpts = {}) =>
     new _ParallelHash(
       blockLen,
       chooseLen(opts, outputLen),
@@ -634,7 +621,7 @@ function genPrl(
   parallel.outputLen = outputLen;
   parallel.blockLen = blockLen;
   parallel.canXOF = xof;
-  return Object.freeze(parallel) as TRet<CHashXOF<Keccak, ParallelOpts>>;
+  return Object.freeze(parallel);
 }
 
 /**
@@ -659,7 +646,7 @@ function genPrl(
  * });
  * ```
  */
-export const parallelhash128: TRet<CHash<Keccak, ParallelOpts>> = /* @__PURE__ */ genPrl(
+export const parallelhash128: CHash<Keccak, ParallelOpts> = /* @__PURE__ */ genPrl(
   168,
   16,
   cshake128
@@ -677,7 +664,7 @@ export const parallelhash128: TRet<CHash<Keccak, ParallelOpts>> = /* @__PURE__ *
  * parallelhash256(new Uint8Array([1, 2, 3]));
  * ```
  */
-export const parallelhash256: TRet<CHash<Keccak, ParallelOpts>> = /* @__PURE__ */ genPrl(
+export const parallelhash256: CHash<Keccak, ParallelOpts> = /* @__PURE__ */ genPrl(
   136,
   32,
   cshake256
@@ -695,7 +682,7 @@ export const parallelhash256: TRet<CHash<Keccak, ParallelOpts>> = /* @__PURE__ *
  * parallelhash128xof(new Uint8Array([1, 2, 3]), { dkLen: 32 });
  * ```
  */
-export const parallelhash128xof: TRet<CHashXOF<Keccak, ParallelOpts>> = /* @__PURE__ */ genPrl(
+export const parallelhash128xof: CHashXOF<Keccak, ParallelOpts> = /* @__PURE__ */ genPrl(
   168,
   16,
   cshake128,
@@ -714,7 +701,7 @@ export const parallelhash128xof: TRet<CHashXOF<Keccak, ParallelOpts>> = /* @__PU
  * parallelhash256xof(new Uint8Array([1, 2, 3]), { dkLen: 64 });
  * ```
  */
-export const parallelhash256xof: TRet<CHashXOF<Keccak, ParallelOpts>> = /* @__PURE__ */ genPrl(
+export const parallelhash256xof: CHashXOF<Keccak, ParallelOpts> = /* @__PURE__ */ genPrl(
   136,
   32,
   cshake256,
@@ -765,10 +752,7 @@ const genTurbo = (blockLen: number, outputLen: number) =>
  * turboshake128(new Uint8Array([1, 2, 3]), { dkLen: 32, D: 0x1f });
  * ```
  */
-export const turboshake128: TRet<CHashXOF<Keccak, TurboshakeOpts>> = /* @__PURE__ */ genTurbo(
-  168,
-  32
-);
+export const turboshake128: CHashXOF<Keccak, TurboshakeOpts> = /* @__PURE__ */ genTurbo(168, 32);
 /**
  * TurboSHAKE 256-bit: reduced 12-round keccak.
  * @param msg - message bytes to hash
@@ -782,14 +766,11 @@ export const turboshake128: TRet<CHashXOF<Keccak, TurboshakeOpts>> = /* @__PURE_
  * turboshake256(new Uint8Array([1, 2, 3]), { dkLen: 64 });
  * ```
  */
-export const turboshake256: TRet<CHashXOF<Keccak, TurboshakeOpts>> = /* @__PURE__ */ genTurbo(
-  136,
-  64
-);
+export const turboshake256: CHashXOF<Keccak, TurboshakeOpts> = /* @__PURE__ */ genTurbo(136, 64);
 
 // Same as NIST rightEncode, but returns `[0]` for the zero string.
 // Callers still need to keep `x < 256^255` per RFC 9861 §3.3.
-function rightEncodeK12(n: number | bigint): TRet<Uint8Array> {
+function rightEncodeK12(n: number | bigint): Uint8Array<ArrayBuffer> {
   n = BigInt(n);
   const res: number[] = [];
   for (; n > 0; n >>= _8n) res.unshift(Number(n & _ffn));
@@ -846,7 +827,7 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
         ? EMPTY_BUFFER
         : copyBytes(abytes(opts.personalization, undefined, 'personalization'));
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     aexists(this);
     abytes(data);
     const { chunkLen, blockLen, leafLen, rounds } = this;
@@ -983,8 +964,8 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
  * });
  * ```
  */
-export const kt128: TRet<CHash<_KangarooTwelve, KangarooOpts>> = /* @__PURE__ */ createHasher(
-  (opts: TArg<KangarooOpts> = {}) => new _KangarooTwelve(168, 32, chooseLen(opts, 32), 12, opts)
+export const kt128: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ createHasher(
+  (opts: KangarooOpts = {}) => new _KangarooTwelve(168, 32, chooseLen(opts, 32), 12, opts)
 );
 /**
  * 256-bit KangarooTwelve (k12): reduced 12-round keccak.
@@ -998,8 +979,8 @@ export const kt128: TRet<CHash<_KangarooTwelve, KangarooOpts>> = /* @__PURE__ */
  * kt256(new Uint8Array([1, 2, 3]));
  * ```
  */
-export const kt256: TRet<CHash<_KangarooTwelve, KangarooOpts>> = /* @__PURE__ */ createHasher(
-  (opts: TArg<KangarooOpts> = {}) => new _KangarooTwelve(136, 64, chooseLen(opts, 64), 12, opts)
+export const kt256: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ createHasher(
+  (opts: KangarooOpts = {}) => new _KangarooTwelve(136, 64, chooseLen(opts, 64), 12, opts)
 );
 
 // MarsupilamiFourteen (14-rounds) can be defined as:
@@ -1007,19 +988,15 @@ export const kt256: TRet<CHash<_KangarooTwelve, KangarooOpts>> = /* @__PURE__ */
 
 /** KangarooTwelve-based MAC function type. */
 export type HopMAC = (
-  key: TArg<Uint8Array>,
-  message: TArg<Uint8Array>,
-  personalization: TArg<Uint8Array>,
+  key: Uint8Array,
+  message: Uint8Array,
+  personalization: Uint8Array,
   dkLen?: number
-) => TRet<Uint8Array>;
-const genHopMAC = (hash: TArg<CHash<_KangarooTwelve, KangarooOpts>>): TRet<HopMAC> => {
+) => Uint8Array<ArrayBuffer>;
+const genHopMAC = (hash: CHash<_KangarooTwelve, KangarooOpts>): HopMAC => {
   const kt = hash as CHash<_KangarooTwelve, KangarooOpts>;
-  return ((
-    key: TArg<Uint8Array>,
-    message: TArg<Uint8Array>,
-    personalization: TArg<Uint8Array>,
-    dkLen?: number
-  ) => kt(key, { personalization: kt(message, { personalization }), dkLen })) as TRet<HopMAC>;
+  return (key: Uint8Array, message: Uint8Array, personalization: Uint8Array, dkLen?: number) =>
+    kt(key, { personalization: kt(message, { personalization }), dkLen });
 };
 
 /**
@@ -1041,7 +1018,7 @@ const genHopMAC = (hash: TArg<CHash<_KangarooTwelve, KangarooOpts>>): TRet<HopMA
  * HopMAC128(new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3]), 32);
  * ```
  */
-export const HopMAC128: TRet<HopMAC> = /* @__PURE__ */ genHopMAC(kt128);
+export const HopMAC128: HopMAC = /* @__PURE__ */ genHopMAC(kt128);
 /**
  * 256-bit KangarooTwelve-based MAC.
  * Like `HopMAC128`, there are no test vectors or known independent
@@ -1059,7 +1036,7 @@ export const HopMAC128: TRet<HopMAC> = /* @__PURE__ */ genHopMAC(kt128);
  * HopMAC256(new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3]), 64);
  * ```
  */
-export const HopMAC256: TRet<HopMAC> = /* @__PURE__ */ genHopMAC(kt256);
+export const HopMAC256: HopMAC = /* @__PURE__ */ genHopMAC(kt256);
 
 /**
  * More at
@@ -1089,19 +1066,19 @@ export class _KeccakPRG extends Keccak implements PRG {
     this.pos = 0;
     this.posOut = 0;
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     super.update(data);
     this.posOut = this.blockLen;
     return this;
   }
   protected finish(): void {}
-  digestInto(_out: TArg<Uint8Array>): void {
+  digestInto(_out: Uint8Array): void {
     this.digest();
   }
-  digest(): TRet<Uint8Array> {
+  digest(): Uint8Array<ArrayBuffer> {
     throw new Error('digest is not allowed, use .randomBytes() instead');
   }
-  addEntropy(seed?: TArg<Uint8Array>): void {
+  addEntropy(seed?: Uint8Array): void {
     // Check lifecycle before asking the system RNG for entropy that cannot be used.
     aexists(this);
     if (seed !== undefined) {
@@ -1118,12 +1095,12 @@ export class _KeccakPRG extends Keccak implements PRG {
       if (generated) clean(entropy);
     }
   }
-  xofInto(out: TArg<Uint8Array>): TRet<Uint8Array> {
+  xofInto(out: Uint8Array): Uint8Array<ArrayBuffer> {
     aexists(this, false);
     if (!this.entropyAdded) throw new Error('addEntropy() must be called before randomBytes()');
     return super.xofInto(out);
   }
-  randomBytes(length: number): TRet<Uint8Array> {
+  randomBytes(length: number): Uint8Array<ArrayBuffer> {
     return this.xof(length);
   }
   clean(): void {
@@ -1172,5 +1149,4 @@ export class _KeccakPRG extends Keccak implements PRG {
  * prg.randomBytes(8);
  * ```
  */
-export const keccakprg = (capacity = 254): TRet<_KeccakPRG> =>
-  new _KeccakPRG(capacity) as TRet<_KeccakPRG>;
+export const keccakprg = (capacity = 254): _KeccakPRG => new _KeccakPRG(capacity);

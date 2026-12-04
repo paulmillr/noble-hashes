@@ -13,8 +13,6 @@ import {
   _hashOnce,
   type CHash,
   type Hash,
-  type TArg,
-  type TRet,
 } from './utils.ts';
 
 /**
@@ -31,7 +29,7 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
   private finished = false;
   private destroyed = false;
 
-  constructor(hash: TArg<CHash>, key: TArg<Uint8Array>) {
+  constructor(hash: CHash, key: Uint8Array) {
     ahash(hash);
     abytes(key, undefined, 'key');
     this.iHash = hash.create() as T;
@@ -69,12 +67,12 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
       if (hashedKey) clean(hashedKey);
     }
   }
-  update(buf: TArg<Uint8Array>): this {
+  update(buf: Uint8Array): this {
     aexists(this);
     this.iHash.update(buf);
     return this;
   }
-  digestInto(out: TArg<Uint8Array>): void {
+  digestInto(out: Uint8Array): void {
     aexists(this);
     aoutput(out, this);
     this.finished = true;
@@ -86,7 +84,7 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
     this.oHash.digestInto(buf);
     this.destroy();
   }
-  digest(): TRet<Uint8Array> {
+  digest(): Uint8Array<ArrayBuffer> {
     aexists(this);
     return _digestOutput(this);
   }
@@ -137,16 +135,12 @@ export class _HMAC<T extends Hash<T>> implements Hash<_HMAC<T>> {
  * ```
  */
 type HmacFn = {
-  (hash: TArg<CHash>, key: TArg<Uint8Array>, message: TArg<Uint8Array>): TRet<Uint8Array>;
-  create(hash: TArg<CHash>, key: TArg<Uint8Array>): TRet<_HMAC<any>>;
+  (hash: CHash, key: Uint8Array, message: Uint8Array): Uint8Array<ArrayBuffer>;
+  create(hash: CHash, key: Uint8Array): _HMAC<any>;
 };
-export const hmac: TRet<HmacFn> = /* @__PURE__ */ (() => {
-  const hmac_ = ((
-    hash: TArg<CHash>,
-    key: TArg<Uint8Array>,
-    message: TArg<Uint8Array>
-  ): TRet<Uint8Array> => _hashOnce(new _HMAC<any>(hash, key), message)) as TRet<HmacFn>;
-  hmac_.create = (hash: TArg<CHash>, key: TArg<Uint8Array>): TRet<_HMAC<any>> =>
-    new _HMAC<any>(hash, key) as TRet<_HMAC<any>>;
+export const hmac: HmacFn = /* @__PURE__ */ (() => {
+  const hmac_ = ((hash: CHash, key: Uint8Array, message: Uint8Array): Uint8Array<ArrayBuffer> =>
+    _hashOnce(new _HMAC<any>(hash, key), message)) as HmacFn;
+  hmac_.create = (hash: CHash, key: Uint8Array): _HMAC<any> => new _HMAC<any>(hash, key);
   return hmac_;
 })();

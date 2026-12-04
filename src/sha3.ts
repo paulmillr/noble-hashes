@@ -13,20 +13,7 @@
  */
 import { split } from './_u64.ts';
 // prettier-ignore
-import {
-  abool, abytes, aexists, anumber, aoutput,
-  checkOpts, _checkOutputLength,
-  clean, createHasher, _digestOutput,
-  oidNist,
-  swap32IfBE,
-  u32,
-  type CHash, type CHashXOF,
-  type Hash,
-  type HashInfo,
-  type HashXOF,
-  type TArg,
-  type TRet
-} from './utils.ts';
+import { abool, abytes, aexists, anumber, aoutput, checkOpts, _checkOutputLength, clean, createHasher, _digestOutput, oidNist, swap32IfBE, u32, type CHash, type CHashXOF, type Hash, type HashInfo, type HashXOF } from './utils.ts';
 
 // No __PURE__ annotations in sha3 header:
 // EVERYTHING is in fact used on every export.
@@ -92,7 +79,7 @@ const B = new Uint32Array(5 * 2);
  * keccakP(new Uint32Array(50));
  * ```
  */
-export function keccakP(s: TArg<Uint32Array>, rounds: number = 24): void {
+export function keccakP(s: Uint32Array, rounds: number = 24): void {
   if (!(s instanceof Uint32Array))
     throw new TypeError('"s" expected Uint32Array(50), got type=' + typeof s);
   if (s.length !== 50) throw new RangeError('"s" expected Uint32Array(50), got length=' + s.length);
@@ -222,7 +209,7 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     this.posOut = 0;
     this.pos = 0;
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     aexists(this);
     abytes(data);
     const { blockLen, state, state32 } = this;
@@ -263,7 +250,7 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     state[blockLen - 1] ^= 0x80;
     this.keccak();
   }
-  protected writeInto(out: TArg<Uint8Array>): TRet<Uint8Array> {
+  protected writeInto(out: Uint8Array): Uint8Array<ArrayBuffer> {
     aexists(this, false);
     abytes(out);
     this.finish();
@@ -276,26 +263,26 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
       this.posOut += take;
       pos += take;
     }
-    return out as TRet<Uint8Array>;
+    return out as Uint8Array<ArrayBuffer>;
   }
-  xofInto(out: TArg<Uint8Array>): TRet<Uint8Array> {
+  xofInto(out: Uint8Array): Uint8Array<ArrayBuffer> {
     // Plain SHA3/Keccak usage with XOF is probably a mistake, but this base
     // class is also reused by SHAKE/cSHAKE/KMAC/TupleHash/ParallelHash/
     // TurboSHAKE/KangarooTwelve wrappers that intentionally enable XOF.
     if (!this.enableXOF) throw new Error('XOF is not enabled');
     return this.writeInto(out);
   }
-  xof(bytes: number): TRet<Uint8Array> {
+  xof(bytes: number): Uint8Array<ArrayBuffer> {
     return this.xofInto(new Uint8Array(_checkOutputLength(bytes, 'bytes')));
   }
-  digestInto(out: TArg<Uint8Array>): void {
+  digestInto(out: Uint8Array): void {
     aoutput(out, this);
     if (this.finished) throw new Error('digest() was already called');
     // `aoutput(...)` allows oversized buffers; digestInto() must fill only the advertised digest.
     this.writeInto(out.length === this.outputLen ? out : out.subarray(0, this.outputLen));
     this.destroy();
   }
-  digest(): TRet<Uint8Array> {
+  digest(): Uint8Array<ArrayBuffer> {
     aexists(this);
     return _digestOutput(this);
   }
@@ -327,12 +314,8 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
   }
 }
 
-const genKeccak = (
-  suffix: number,
-  blockLen: number,
-  outputLen: number,
-  info: TArg<HashInfo> = {}
-) => createHasher(() => new Keccak(blockLen, suffix, outputLen), info);
+const genKeccak = (suffix: number, blockLen: number, outputLen: number, info: HashInfo = {}) =>
+  createHasher(() => new Keccak(blockLen, suffix, outputLen), info);
 
 /**
  * SHA3-224 hash function.
@@ -345,7 +328,7 @@ const genKeccak = (
  * sha3_224(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const sha3_224: TRet<CHash> = /* @__PURE__ */ genKeccak(
+export const sha3_224: CHash = /* @__PURE__ */ genKeccak(
   0x06,
   144,
   28,
@@ -362,7 +345,7 @@ export const sha3_224: TRet<CHash> = /* @__PURE__ */ genKeccak(
  * sha3_256(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const sha3_256: TRet<CHash> = /* @__PURE__ */ genKeccak(
+export const sha3_256: CHash = /* @__PURE__ */ genKeccak(
   0x06,
   136,
   32,
@@ -379,7 +362,7 @@ export const sha3_256: TRet<CHash> = /* @__PURE__ */ genKeccak(
  * sha3_384(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const sha3_384: TRet<CHash> = /* @__PURE__ */ genKeccak(
+export const sha3_384: CHash = /* @__PURE__ */ genKeccak(
   0x06,
   104,
   48,
@@ -396,7 +379,7 @@ export const sha3_384: TRet<CHash> = /* @__PURE__ */ genKeccak(
  * sha3_512(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const sha3_512: TRet<CHash> = /* @__PURE__ */ genKeccak(
+export const sha3_512: CHash = /* @__PURE__ */ genKeccak(
   0x06,
   72,
   64,
@@ -414,7 +397,7 @@ export const sha3_512: TRet<CHash> = /* @__PURE__ */ genKeccak(
  * keccak_224(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const keccak_224: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 144, 28);
+export const keccak_224: CHash = /* @__PURE__ */ genKeccak(0x01, 144, 28);
 /**
  * Keccak-256 hash function. Different from SHA3-256.
  * @param msg - message bytes to hash
@@ -426,7 +409,7 @@ export const keccak_224: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 144, 28);
  * keccak_256(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const keccak_256: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 136, 32);
+export const keccak_256: CHash = /* @__PURE__ */ genKeccak(0x01, 136, 32);
 /**
  * Keccak-384 hash function.
  * @param msg - message bytes to hash
@@ -438,7 +421,7 @@ export const keccak_256: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 136, 32);
  * keccak_384(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const keccak_384: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 104, 48);
+export const keccak_384: CHash = /* @__PURE__ */ genKeccak(0x01, 104, 48);
 /**
  * Keccak-512 hash function.
  * @param msg - message bytes to hash
@@ -450,7 +433,7 @@ export const keccak_384: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 104, 48);
  * keccak_512(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const keccak_512: TRet<CHash> = /* @__PURE__ */ genKeccak(0x01, 72, 64);
+export const keccak_512: CHash = /* @__PURE__ */ genKeccak(0x01, 72, 64);
 
 /** Options for SHAKE XOF. */
 export type ShakeOpts = {
@@ -458,7 +441,7 @@ export type ShakeOpts = {
   dkLen?: number;
 };
 
-const genShake = (suffix: number, blockLen: number, outputLen: number, info: TArg<HashInfo> = {}) =>
+const genShake = (suffix: number, blockLen: number, outputLen: number, info: HashInfo = {}) =>
   createHasher<Keccak, ShakeOpts>((opts: ShakeOpts = {}) => {
     opts = checkOpts({}, opts, 'opts', ['dkLen']);
     return new Keccak(blockLen, suffix, opts.dkLen === undefined ? outputLen : opts.dkLen, true);
@@ -475,7 +458,7 @@ const genShake = (suffix: number, blockLen: number, outputLen: number, info: TAr
  * shake128(new Uint8Array([97, 98, 99]), { dkLen: 32 });
  * ```
  */
-export const shake128: TRet<CHashXOF<Keccak, ShakeOpts>> =
+export const shake128: CHashXOF<Keccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 168, 16, /* @__PURE__ */ oidNist(0x0b));
 /**
@@ -489,7 +472,7 @@ export const shake128: TRet<CHashXOF<Keccak, ShakeOpts>> =
  * shake256(new Uint8Array([97, 98, 99]), { dkLen: 64 });
  * ```
  */
-export const shake256: TRet<CHashXOF<Keccak, ShakeOpts>> =
+export const shake256: CHashXOF<Keccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 136, 32, /* @__PURE__ */ oidNist(0x0c));
 
@@ -504,7 +487,7 @@ export const shake256: TRet<CHashXOF<Keccak, ShakeOpts>> =
  * shake128_32(new Uint8Array([97, 98, 99]), { dkLen: 32 });
  * ```
  */
-export const shake128_32: TRet<CHashXOF<Keccak, ShakeOpts>> =
+export const shake128_32: CHashXOF<Keccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 168, 32, /* @__PURE__ */ oidNist(0x0b));
 /**
@@ -518,6 +501,6 @@ export const shake128_32: TRet<CHashXOF<Keccak, ShakeOpts>> =
  * shake256_64(new Uint8Array([97, 98, 99]), { dkLen: 64 });
  * ```
  */
-export const shake256_64: TRet<CHashXOF<Keccak, ShakeOpts>> =
+export const shake256_64: CHashXOF<Keccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 136, 64, /* @__PURE__ */ oidNist(0x0c));

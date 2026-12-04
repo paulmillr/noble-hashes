@@ -15,8 +15,6 @@ import {
   createView,
   hexToBytes,
   kdfInputToBytes,
-  type TArg,
-  type TRet,
 } from './utils.ts';
 
 // A tiny KDF for various applications like AES key-gen.
@@ -40,7 +38,7 @@ const PBKDF2_FACTOR = /* @__PURE__ */ (() => 2 ** 17)();
  * scrypt('password123', 'user@example.com');
  * ```
  */
-export function scrypt(password: string, salt: string): TRet<Uint8Array> {
+export function scrypt(password: string, salt: string): Uint8Array<ArrayBuffer> {
   return _scrypt(password, salt, { N: SCRYPT_FACTOR, r: 8, p: 1, dkLen: 32 });
 }
 
@@ -55,19 +53,19 @@ export function scrypt(password: string, salt: string): TRet<Uint8Array> {
  * pbkdf2('password123', 'user@example.com');
  * ```
  */
-export function pbkdf2(password: string, salt: string): TRet<Uint8Array> {
+export function pbkdf2(password: string, salt: string): Uint8Array<ArrayBuffer> {
   return _pbkdf2(sha256, password, salt, { c: PBKDF2_FACTOR, dkLen: 32 });
 }
 
 // Combines two 32-byte byte arrays into a fresh 32-byte result without aliasing either input.
-function xor32(a: TArg<Uint8Array>, b: TArg<Uint8Array>): TRet<Uint8Array> {
+function xor32(a: Uint8Array, b: Uint8Array): Uint8Array<ArrayBuffer> {
   abytes(a, 32);
   abytes(b, 32);
   const arr = new Uint8Array(32);
   for (let i = 0; i < 32; i++) {
     arr[i] = a[i] ^ b[i];
   }
-  return arr as TRet<Uint8Array>;
+  return arr;
 }
 
 // All local string length checks are in JS UTF-16 code units, not UTF-8 bytes.
@@ -93,7 +91,7 @@ function strHasLength(str: string, min: number, max: number): boolean {
  * deriveMainSeed('example-user', 'example-password');
  * ```
  */
-export function deriveMainSeed(username: string, password: string): TRet<Uint8Array> {
+export function deriveMainSeed(username: string, password: string): Uint8Array<ArrayBuffer> {
   if (typeof username !== 'string') kdfInputToBytes(username, 'username');
   if (typeof password !== 'string') kdfInputToBytes(password, 'password');
   if (!strHasLength(username, 8, 255)) throw new Error('invalid username');
@@ -112,7 +110,7 @@ export function deriveMainSeed(username: string, password: string): TRet<Uint8Ar
 
 type AccountID = number | string;
 
-function isValidUtf8(bytes: TArg<Uint8Array>): boolean {
+function isValidUtf8(bytes: Uint8Array): boolean {
   const decoder = new TextDecoder('utf-8', { fatal: true });
   try {
     decoder.decode(bytes);
@@ -203,7 +201,7 @@ function getKeyLength(options: KeyOpts): number {
  * Adapts FIPS 186-5 Appendix A.4.1: `getKeyLength()` already requested the
  * extra 64-bit margin, and this step maps the result into `1..modulus-1`.
  */
-function modReduceKey(key: TArg<Uint8Array>, modulus: bigint): TRet<Uint8Array> {
+function modReduceKey(key: Uint8Array, modulus: bigint): Uint8Array<ArrayBuffer> {
   const _1 = BigInt(1);
   const num = BigInt('0x' + bytesToHex(key)); // check for ui8a, then bytesToNumber()
   const res = (num % (modulus - _1)) + _1; // Remove 0 from output
@@ -231,7 +229,11 @@ export interface ESKDF {
    * @param options - Optional child-key shaping parameters. See {@link KeyOpts}.
    * @returns Derived child key bytes.
    */
-  deriveChildKey: (protocol: string, accountId: AccountID, options?: KeyOpts) => TRet<Uint8Array>;
+  deriveChildKey: (
+    protocol: string,
+    accountId: AccountID,
+    options?: KeyOpts
+  ) => Uint8Array<ArrayBuffer>;
   /** Deletes the main seed from the ESKDF instance. */
   expire: () => void;
   /**
@@ -257,7 +259,7 @@ export interface ESKDF {
  * kdf.expire();
  * ```
  */
-export async function eskdf(username: string, password: string): Promise<TRet<ESKDF>> {
+export async function eskdf(username: string, password: string): Promise<ESKDF> {
   // We are using closure + object instead of class because
   // we want to make `seed` non-accessible for any external function.
   let seed: Uint8Array | undefined = deriveMainSeed(username, password);
@@ -266,7 +268,7 @@ export async function eskdf(username: string, password: string): Promise<TRet<ES
     protocol: string,
     accountId: AccountID = 0,
     options?: KeyOpts
-  ): TRet<Uint8Array> {
+  ): Uint8Array<ArrayBuffer> {
     // Reject expired instances before deriving any HKDF inputs from the closure-held seed.
     abytes(seed!, 32);
     const { salt, info } = getSaltInfo(protocol, accountId); // validate protocol & accountId
