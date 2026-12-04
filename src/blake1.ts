@@ -26,16 +26,7 @@ import { BSIGMA, G1s, G2s } from './_blake.ts';
 import { SHA224_IV, SHA256_IV, SHA384_IV, SHA512_IV } from './_md.ts';
 import * as u64 from './_u64.ts';
 // prettier-ignore
-import {
-  abytes, aexists, aoutput,
-  checkOpts,
-  clean, createHasher,
-  createView,
-  type CHash,
-  type Hash,
-  type TArg,
-  type TRet
-} from './utils.ts';
+import { abytes, aexists, aoutput, checkOpts, clean, createHasher, createView, type CHash, type Hash } from './utils.ts';
 
 // Unrealized speed-up: G1b/G2b call the tiny u64.* helpers (rotations, split adds) across
 // the module boundary, which V8 does not inline — u64.add's {h,l} return even allocates
@@ -109,7 +100,7 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
       this.constants = constants;
     }
   }
-  update(data: TArg<Uint8Array>): this {
+  update(data: Uint8Array): this {
     aexists(this);
     abytes(data);
     // From _md, but update length before each compress
@@ -176,7 +167,7 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
   clone(): T {
     return this._cloneInto();
   }
-  digestInto(out: TArg<Uint8Array>): void {
+  digestInto(out: Uint8Array): void {
     aexists(this);
     aoutput(out, this);
     this.finished = true;
@@ -207,13 +198,13 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
     const state = this.get();
     for (let i = 0; i < this.outputLen / 4; ++i) v.setUint32(i * 4, state[i]);
   }
-  digest(): TRet<Uint8Array> {
+  digest(): Uint8Array<ArrayBuffer> {
     const { buffer, outputLen } = this;
     this.digestInto(buffer);
     // Return a copy so callers do not alias the instance scratch buffer used during finalization.
     const res = buffer.slice(0, outputLen);
     this.destroy();
-    return res as TRet<Uint8Array>;
+    return res;
   }
 }
 
@@ -381,7 +372,7 @@ function generateTBL512() {
 const TBL512 = /* @__PURE__ */ generateTBL512();
 
 // Blake1-64 first half-round with rotations `32` and `25`; `k` is the half-call schedule index.
-function G1b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>, k: number) {
+function G1b(a: number, b: number, c: number, d: number, msg: Uint32Array, k: number) {
   const Xpos = 2 * BSIGMA[k];
   const Xl = msg[Xpos + 1] ^ TBL512[k * 2 + 1], Xh = msg[Xpos] ^ TBL512[k * 2]; // prettier-ignore
   let Al = BBUF[2 * a + 1], Ah = BBUF[2 * a]; // prettier-ignore
@@ -414,7 +405,7 @@ function G1b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>,
 }
 
 // Blake1-64 second half-round with rotations `16` and `11`; `k` is the half-call schedule index.
-function G2b(a: number, b: number, c: number, d: number, msg: TArg<Uint32Array>, k: number) {
+function G2b(a: number, b: number, c: number, d: number, msg: Uint32Array, k: number) {
   const Xpos = 2 * BSIGMA[k];
   const Xl = msg[Xpos + 1] ^ TBL512[k * 2 + 1], Xh = msg[Xpos] ^ TBL512[k * 2]; // prettier-ignore
   let Al = BBUF[2 * a + 1], Ah = BBUF[2 * a]; // prettier-ignore
@@ -622,7 +613,7 @@ export class _BLAKE512 extends BLAKE1_64B {
  * blake224(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const blake224: TRet<CHash<_BLAKE224, BlakeOpts>> = /* @__PURE__ */ createHasher(
+export const blake224: CHash<_BLAKE224, BlakeOpts> = /* @__PURE__ */ createHasher(
   (opts) => new _BLAKE224(opts)
 );
 /**
@@ -642,7 +633,7 @@ export const blake224: TRet<CHash<_BLAKE224, BlakeOpts>> = /* @__PURE__ */ creat
  * blake256(new Uint8Array([97, 98, 99]), { salt: new Uint8Array(16) });
  * ```
  */
-export const blake256: TRet<CHash<_BLAKE256, BlakeOpts>> = /* @__PURE__ */ createHasher(
+export const blake256: CHash<_BLAKE256, BlakeOpts> = /* @__PURE__ */ createHasher(
   (opts) => new _BLAKE256(opts)
 );
 /**
@@ -657,7 +648,7 @@ export const blake256: TRet<CHash<_BLAKE256, BlakeOpts>> = /* @__PURE__ */ creat
  * blake384(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const blake384: TRet<CHash<_BLAKE384, BlakeOpts>> = /* @__PURE__ */ createHasher(
+export const blake384: CHash<_BLAKE384, BlakeOpts> = /* @__PURE__ */ createHasher(
   (opts) => new _BLAKE384(opts)
 );
 /**
@@ -672,6 +663,6 @@ export const blake384: TRet<CHash<_BLAKE384, BlakeOpts>> = /* @__PURE__ */ creat
  * blake512(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const blake512: TRet<CHash<_BLAKE512, BlakeOpts>> = /* @__PURE__ */ createHasher(
+export const blake512: CHash<_BLAKE512, BlakeOpts> = /* @__PURE__ */ createHasher(
   (opts) => new _BLAKE512(opts)
 );

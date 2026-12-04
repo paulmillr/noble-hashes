@@ -4,17 +4,17 @@
  */
 /*! noble-hashes - MIT License (c) 2022 Paul Miller (paulmillr.com) */
 /**
- * Bytes API type helpers for old + new TypeScript.
+ * Bytes API type helpers. Exported for users; the library itself no longer uses them.
  *
- * TS 5.6 has `Uint8Array`, while TS 5.9+ made it generic `Uint8Array<ArrayBuffer>`.
- * We can't use specific return type, because TS 5.6 will error.
- * We can't use generic return type, because most TS 5.9 software will expect specific type.
+ * Requires TypeScript 5.7+, where typed arrays are generic: `Uint8Array<ArrayBuffer>`.
+ * Library APIs accept broad inputs (`Uint8Array`) and return specific outputs
+ * (`Uint8Array<ArrayBuffer>`), so results can be passed to e.g. WebCrypto `BufferSource`.
  *
  * Maps typed-array input leaves to broad forms.
  * These are compatibility adapters, not ownership guarantees.
  *
  * - `TArg` keeps byte inputs broad.
- * - `TRet` marks byte outputs for TS 5.6 and TS 5.9+ compatibility.
+ * - `TRet` marks byte outputs as `ArrayBuffer`-backed.
  */
 export type TypedArg<T> = T extends BigInt64Array
   ? BigInt64Array
@@ -210,14 +210,14 @@ export function abool(value: boolean, title: string = ''): boolean {
  * ```
  */
 export function abytes(
-  value: TArg<Uint8Array>,
+  value: Uint8Array,
   length?: number,
   title: string = ''
-): TRet<Uint8Array> {
+): Uint8Array<ArrayBuffer> {
   // Success path first: this runs at the start of every update() / digestInto(), and the
   // common `abytes(data)` form must not pay for length handling it does not use.
   if (isBytes(value) && (length === undefined || value.length === length))
-    return value as TRet<Uint8Array>;
+    return value as Uint8Array<ArrayBuffer>;
   // Error path: recompute freely to build the exact message.
   if (length !== undefined) anumber(length, 'length');
   const bytes = isBytes(value);
@@ -240,10 +240,10 @@ export function abytes(
  * const copy = copyBytes(new Uint8Array([1, 2, 3]));
  * ```
  */
-export function copyBytes(bytes: TArg<Uint8Array>): TRet<Uint8Array> {
+export function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
   // `Uint8Array.from(...)` would also accept arrays / other typed arrays. Keep this helper strict
   // because callers use it at byte-validation boundaries before mutating the detached copy.
-  return Uint8Array.from(abytes(bytes)) as TRet<Uint8Array>;
+  return Uint8Array.from(abytes(bytes));
 }
 
 /**
@@ -260,7 +260,7 @@ export function copyBytes(bytes: TArg<Uint8Array>): TRet<Uint8Array> {
  * ahash(sha256);
  * ```
  */
-export function ahash(h: TArg<CHash>): void {
+export function ahash(h: CHash): void {
   if (typeof h !== 'function' || typeof h.create !== 'function')
     throw new TypeError('expected hash wrapped by utils.createHasher');
   if (Object.prototype.hasOwnProperty.call(h, 'tupleMode') && h.tupleMode)
@@ -380,8 +380,8 @@ export type TypedArray = Int8Array | Uint8ClampedArray | Uint8Array |
  * u8(new Uint32Array([1, 2]));
  * ```
  */
-export function u8(arr: TArg<TypedArray>): TRet<Uint8Array> {
-  return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength) as TRet<Uint8Array>;
+export function u8(arr: TypedArray): Uint8Array<ArrayBuffer> {
+  return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength) as Uint8Array<ArrayBuffer>;
 }
 
 /**
@@ -396,12 +396,12 @@ export function u8(arr: TArg<TypedArray>): TRet<Uint8Array> {
  * u32(new Uint8Array(8));
  * ```
  */
-export function u32(arr: TArg<TypedArray>): TRet<Uint32Array> {
+export function u32(arr: TypedArray): Uint32Array<ArrayBuffer> {
   return new Uint32Array(
     arr.buffer,
     arr.byteOffset,
     Math.floor(arr.byteLength / 4)
-  ) as TRet<Uint32Array>;
+  ) as Uint32Array<ArrayBuffer>;
 }
 
 /**
@@ -413,7 +413,7 @@ export function u32(arr: TArg<TypedArray>): TRet<Uint32Array> {
  * clean(new Uint8Array([1, 2, 3]));
  * ```
  */
-export function clean(...arrays: TArg<TypedArray[]>): void {
+export function clean(...arrays: TypedArray[]): void {
   for (let i = 0; i < arrays.length; i++) {
     arrays[i].fill(0);
   }
@@ -429,7 +429,7 @@ export function clean(...arrays: TArg<TypedArray[]>): void {
  * createView(new Uint8Array(4));
  * ```
  */
-export function createView(arr: TArg<TypedArray>): DataView {
+export function createView(arr: TypedArray): DataView {
   return new DataView(arr.buffer, arr.byteOffset, arr.byteLength);
 }
 
@@ -509,11 +509,11 @@ export const swap8IfBE: (n: number) => number = isLE
  * byteSwap32(new Uint32Array([0x11223344]));
  * ```
  */
-export function byteSwap32(arr: TArg<Uint32Array>): TRet<Uint32Array> {
+export function byteSwap32(arr: Uint32Array): Uint32Array<ArrayBuffer> {
   for (let i = 0; i < arr.length; i++) {
     arr[i] = byteSwap(arr[i]);
   }
-  return arr as TRet<Uint32Array>;
+  return arr as Uint32Array<ArrayBuffer>;
 }
 
 /**
@@ -527,8 +527,8 @@ export function byteSwap32(arr: TArg<Uint32Array>): TRet<Uint32Array> {
  * swap32IfBE(new Uint32Array([0x11223344]));
  * ```
  */
-export const swap32IfBE: (u: TArg<Uint32Array>) => TRet<Uint32Array> = isLE
-  ? (u: TArg<Uint32Array>) => u as TRet<Uint32Array>
+export const swap32IfBE: (u: Uint32Array) => Uint32Array<ArrayBuffer> = isLE
+  ? (u: Uint32Array) => u as Uint32Array<ArrayBuffer>
   : byteSwap32;
 
 // Built-in hex conversion https://caniuse.com/mdn-javascript_builtins_uint8array_fromhex
@@ -554,7 +554,7 @@ const hexes = /* @__PURE__ */ Array.from({ length: 256 }, (_, i) =>
  * bytesToHex(Uint8Array.from([0xca, 0xfe, 0x01, 0x23])); // 'cafe0123'
  * ```
  */
-export function bytesToHex(bytes: TArg<Uint8Array>): string {
+export function bytesToHex(bytes: Uint8Array): string {
   abytes(bytes);
   // @ts-ignore
   if (hasHexBuiltin) return bytes.toHex();
@@ -595,7 +595,7 @@ function asciiToBase16(ch: number): number | undefined {
  * hexToBytes('cafe0123'); // Uint8Array.from([0xca, 0xfe, 0x01, 0x23])
  * ```
  */
-export function hexToBytes(hex: string): TRet<Uint8Array> {
+export function hexToBytes(hex: string): Uint8Array<ArrayBuffer> {
   if (typeof hex !== 'string') throw new TypeError('hex string expected, got ' + typeof hex);
   if (hasHexBuiltin) {
     try {
@@ -699,13 +699,13 @@ declare const TextEncoder: any;
  * utf8ToBytes('abc'); // Uint8Array.from([97, 98, 99])
  * ```
  */
-export function utf8ToBytes(str: string): TRet<Uint8Array> {
+export function utf8ToBytes(str: string): Uint8Array<ArrayBuffer> {
   if (typeof str !== 'string') throw new TypeError('string expected');
   const encoded = new TextEncoder().encode(str);
   try {
     // Copy into the current realm for Firefox extension contexts. Callers that own the returned
     // buffer can then wipe it independently of TextEncoder's temporary result.
-    return new Uint8Array(encoded) as TRet<Uint8Array>; // https://bugzil.la/1681809
+    return new Uint8Array(encoded); // https://bugzil.la/1681809
   } finally {
     clean(encoded);
   }
@@ -727,7 +727,7 @@ export type KDFInput = string | Uint8Array;
  * kdfInputToBytes('password');
  * ```
  */
-export function kdfInputToBytes(data: TArg<KDFInput>, errorTitle = ''): TRet<Uint8Array> {
+export function kdfInputToBytes(data: KDFInput, errorTitle = ''): Uint8Array<ArrayBuffer> {
   if (typeof data === 'string') return utf8ToBytes(data);
   return abytes(data, undefined, errorTitle);
 }
@@ -743,7 +743,7 @@ export function kdfInputToBytes(data: TArg<KDFInput>, errorTitle = ''): TRet<Uin
  * concatBytes(new Uint8Array([1]), new Uint8Array([2]));
  * ```
  */
-export function concatBytes(...arrays: TArg<Uint8Array[]>): TRet<Uint8Array> {
+export function concatBytes(...arrays: Uint8Array[]): Uint8Array<ArrayBuffer> {
   let sum = 0;
   for (let i = 0; i < arrays.length; i++) {
     const a = arrays[i];
@@ -868,18 +868,18 @@ export interface Hash<T> {
    * @param buf - message chunk to absorb
    * @returns The same hash instance for chaining.
    */
-  update(buf: TArg<Uint8Array>): this;
+  update(buf: Uint8Array): this;
   /**
    * Finalizes the hash into a caller-provided buffer.
    * @param buf - destination buffer
    * @returns Nothing. Implementations write into `buf` in place.
    */
-  digestInto(buf: TArg<Uint8Array>): void;
+  digestInto(buf: Uint8Array): void;
   /**
    * Finalizes the hash and returns a freshly allocated digest.
    * @returns Digest bytes.
    */
-  digest(): TRet<Uint8Array>;
+  digest(): Uint8Array<ArrayBuffer>;
   /** Wipes internal state and makes the instance unusable. */
   destroy(): void;
   /**
@@ -907,13 +907,13 @@ export interface PRG {
    * @param seed - Non-empty entropy bytes to absorb. When omitted, the implementation uses its
    * system RNG.
    */
-  addEntropy(seed?: TArg<Uint8Array>): void;
+  addEntropy(seed?: Uint8Array): void;
   /**
    * Produces a requested number of pseudorandom bytes.
    * @param bytesLength - Number of bytes to generate.
    * @returns Random byte array.
    */
-  randomBytes(bytesLength: number): TRet<Uint8Array>;
+  randomBytes(bytesLength: number): Uint8Array<ArrayBuffer>;
   /** Destroys the generator state. */
   clean(): void;
 }
@@ -930,13 +930,13 @@ export type HashXOF<T extends Hash<T>> = Hash<T> & {
    * @param bytes - number of bytes to read
    * @returns Requested digest bytes.
    */
-  xof(bytes: number): TRet<Uint8Array>;
+  xof(bytes: number): Uint8Array<ArrayBuffer>;
   /**
    * Reads more bytes from the XOF stream into a caller-provided buffer.
    * @param buf - destination buffer
    * @returns Filled output buffer.
    */
-  xofInto(buf: TArg<Uint8Array>): TRet<Uint8Array>;
+  xofInto(buf: Uint8Array): Uint8Array<ArrayBuffer>;
 };
 
 /** Hash constructor or factory type. */
@@ -955,7 +955,10 @@ export type HasherCons<T, Opts = undefined> = Opts extends undefined ? () => T :
  * ```
  * @internal
  */
-export function _hashOnce<T extends Hash<T>>(hash: T, message: TArg<Uint8Array>): TRet<Uint8Array> {
+export function _hashOnce<T extends Hash<T>>(
+  hash: T,
+  message: Uint8Array
+): Uint8Array<ArrayBuffer> {
   try {
     // Fail on an unusable output length (e.g. a huge XOF dkLen) before absorbing a possibly
     // large message, instead of hashing it all and only then rejecting the allocation.
@@ -982,9 +985,9 @@ export function _hashOnce<T extends Hash<T>>(hash: T, message: TArg<Uint8Array>)
  * @internal
  */
 export function _digestOutput(
-  hash: TArg<Pick<Hash<any>, 'outputLen' | 'digestInto' | 'destroy'>>
-): TRet<Uint8Array> {
-  let out: TRet<Uint8Array> | undefined;
+  hash: Pick<Hash<any>, 'outputLen' | 'digestInto' | 'destroy'>
+): Uint8Array<ArrayBuffer> {
+  let out: Uint8Array<ArrayBuffer> | undefined;
   try {
     out = new Uint8Array(_checkOutputLength(hash.outputLen));
     hash.digestInto(out);
@@ -998,7 +1001,7 @@ export function _digestOutput(
 /** Optional hash metadata. */
 export type HashInfo = {
   /** DER-encoded object identifier bytes for the hash algorithm. */
-  oid?: TRet<Uint8Array>;
+  oid?: Uint8Array<ArrayBuffer>;
 };
 /** Callable hash function type. */
 export type CHash<T extends Hash<T> = Hash<any>, Opts = undefined> = {
@@ -1013,11 +1016,11 @@ export type CHash<T extends Hash<T> = Hash<any>, Opts = undefined> = {
 } & HashInfo &
   (Opts extends undefined
     ? {
-        (msg: TArg<Uint8Array>): TRet<Uint8Array>;
+        (msg: Uint8Array): Uint8Array<ArrayBuffer>;
         create(): T;
       }
     : {
-        (msg: TArg<Uint8Array>, opts?: TArg<Opts>): TRet<Uint8Array>;
+        (msg: Uint8Array, opts?: Opts): Uint8Array<ArrayBuffer>;
         create(opts?: Opts): T;
       });
 /** Callable extendable-output hash function type. */
@@ -1043,20 +1046,19 @@ export type CHashXOF<T extends HashXOF<T> = HashXOF<any>, Opts = undefined> = CH
  */
 export function createHasher<T extends Hash<T>, Opts = undefined>(
   hashCons: HasherCons<T, Opts>,
-  info: TArg<HashInfo> = {}
-): TRet<CHash<T, Opts>> {
+  info: HashInfo = {}
+): CHash<T, Opts> {
   if (typeof hashCons !== 'function')
     throw new TypeError('"hashCons" expected function, got type=' + typeof hashCons);
   info = checkOpts({}, info, 'info', ['oid']) as HashInfo;
-  const hashC: any = (msg: TArg<Uint8Array>, opts?: TArg<Opts>) =>
-    _hashOnce(hashCons(opts as Opts), msg);
+  const hashC: any = (msg: Uint8Array, opts?: Opts) => _hashOnce(hashCons(opts as Opts), msg);
   const tmp = hashCons(undefined);
   hashC.outputLen = tmp.outputLen;
   hashC.blockLen = tmp.blockLen;
   hashC.canXOF = tmp.canXOF;
   hashC.create = (opts?: Opts) => hashCons(opts);
   Object.assign(hashC, info);
-  return Object.freeze(hashC) as TRet<CHash<T, Opts>>;
+  return Object.freeze(hashC) as CHash<T, Opts>;
 }
 
 /**
@@ -1075,7 +1077,7 @@ export function createHasher<T extends Hash<T>, Opts = undefined>(
  * const key = randomBytes(16);
  * ```
  */
-export function randomBytes(bytesLength = 32): TRet<Uint8Array> {
+export function randomBytes(bytesLength = 32): Uint8Array<ArrayBuffer> {
   // Match the repo's other length-taking helpers instead of relying on Uint8Array coercion.
   anumber(bytesLength, 'bytesLength');
   const cr = typeof globalThis === 'object' ? (globalThis as any).crypto : null;
@@ -1103,7 +1105,7 @@ export function randomBytes(bytesLength = 32): TRet<Uint8Array> {
  * oidNist(0x01);
  * ```
  */
-export const oidNist = (suffix: number): TRet<Required<HashInfo>> => ({
+export const oidNist = (suffix: number): Required<HashInfo> => ({
   // Current NIST hashAlgs suffixes used here fit in one DER subidentifier octet.
   // Larger suffix values would need base-128 OID encoding and a different length byte.
   oid: Uint8Array.from([0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, suffix]),

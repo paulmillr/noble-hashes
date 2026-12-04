@@ -21,8 +21,6 @@ import {
   u32,
   u8,
   type KDFInput,
-  type TArg,
-  type TRet,
 } from './utils.ts';
 
 // RFC 9106 §3.1 type `y`: 0 = Argon2d, 1 = Argon2i, 2 = Argon2id. The numeric values are the
@@ -34,7 +32,7 @@ type Types = (typeof AT)[keyof typeof AT];
 const ARGON2_SYNC_POINTS = 4;
 // Preserve Argon2's `LE32(len(X)) || X` encoding for omitted
 // optional fields by emitting empty bytes.
-const abytesOrZero = (buf?: TArg<KDFInput>, errorTitle = ''): TRet<Uint8Array> => {
+const abytesOrZero = (buf?: KDFInput, errorTitle = ''): Uint8Array<ArrayBuffer> => {
   if (buf === undefined) return Uint8Array.of();
   return kdfInputToBytes(buf, errorTitle);
 };
@@ -126,7 +124,7 @@ function P(
   G(v03, v04, v09, v14);
 }
 
-function block(x: TArg<Uint32Array>, xPos: number, yPos: number, outPos: number, needXor: boolean) {
+function block(x: Uint32Array, xPos: number, yPos: number, outPos: number, needXor: boolean) {
   // Stage R = X xor Y in the destination before permuting it. This avoids rereading both source
   // blocks when folding R into the permuted scratch block below.
   if (needXor) {
@@ -166,14 +164,14 @@ function block(x: TArg<Uint32Array>, xPos: number, yPos: number, outPos: number,
 
 // Variable-Length Hash Function H'
 // Returns bytes, not words; 1024-byte block callers explicitly reinterpret with `u32(...)`.
-function Hp(A: TArg<Uint32Array>, dkLen: number): TRet<Uint8Array> {
+function Hp(A: Uint32Array, dkLen: number): Uint8Array<ArrayBuffer> {
   const A8 = u8(A);
   const T = new Uint32Array(1);
   const T8 = u8(T);
   // Argon2 H' prefixes dkLen as LE32; native Uint32Array writes would serialize as BE on s390x.
   T[0] = swap8IfBE(dkLen);
   const first = blake2b.create({ dkLen: Math.min(dkLen, 64) });
-  let V: TRet<Uint8Array>;
+  let V: Uint8Array<ArrayBuffer>;
   try {
     V = first.update(T8).update(A8).digest();
   } catch (error) {
@@ -181,7 +179,7 @@ function Hp(A: TArg<Uint32Array>, dkLen: number): TRet<Uint8Array> {
     throw error;
   }
   if (dkLen <= 64) return V;
-  let out: TRet<Uint8Array> | undefined;
+  let out: Uint8Array<ArrayBuffer> | undefined;
   try {
     out = new Uint8Array(dkLen);
     // Each intermediate V contributes 32 bytes. The last hash fills the remaining bytes.
@@ -279,7 +277,7 @@ function isU32(num: number) {
 const ARGON2_KEYS = [
   't', 'm', 'p', 'version', 'key', 'personalization', 'dkLen', 'asyncTick', 'maxmem', 'onProgress',
 ];
-function argon2Opts(opts: TArg<ArgonOpts> = {}) {
+function argon2Opts(opts: ArgonOpts = {}) {
   opts = checkOpts({}, opts, 'opts', ARGON2_KEYS);
   // Null-prototype copy: omitted `key` / `personalization` / `onProgress` are read directly
   // from `merged` later, so they must not fall through to Object.prototype pollution.
@@ -323,21 +321,19 @@ function argon2Opts(opts: TArg<ArgonOpts> = {}) {
   return merged;
 }
 
-function argon2InitialHash(
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  type: Types,
-  opts: TArg<ArgonOpts>
-) {
+function argon2InitialHash(password: KDFInput, salt: KDFInput, type: Types, opts: ArgonOpts) {
   const ownedInputs: Uint8Array[] = [];
   const BUF = new Uint32Array(1);
   const BUF8 = u8(BUF);
   let h: ReturnType<typeof blake2b.create> | undefined;
   let H0: Uint32Array | undefined;
   let succeeded = false;
-  const rememberOwned = (input: unknown, bytes: TArg<TRet<Uint8Array>>): TRet<Uint8Array> => {
+  const rememberOwned = (
+    input: unknown,
+    bytes: Uint8Array<ArrayBuffer>
+  ): Uint8Array<ArrayBuffer> => {
     if (typeof input === 'string') ownedInputs.push(bytes);
-    return bytes as TRet<Uint8Array>;
+    return bytes;
   };
   try {
     const passwordBytes = rememberOwned(password, kdfInputToBytes(password, 'password'));
@@ -392,12 +388,7 @@ function argon2InitialHash(
   }
 }
 
-function argon2Init(
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  type: Types,
-  opts: TArg<ArgonOpts>
-) {
+function argon2Init(password: KDFInput, salt: KDFInput, type: Types, opts: ArgonOpts) {
   const { H0, p, dkLen, m, t, version, maxmem, onProgress, asyncTick } = argon2InitialHash(
     password,
     salt,
@@ -462,11 +453,11 @@ function argon2Init(
 }
 
 function argon2Output(
-  B: TArg<Uint32Array>,
+  B: Uint32Array,
   p: number,
   laneLen: number,
   dkLen: number
-): TRet<Uint8Array> {
+): Uint8Array<ArrayBuffer> {
   const B_final = new Uint32Array(256);
   try {
     for (let l = 0; l < p; l++)
@@ -485,7 +476,7 @@ function argon2Output(
  */
 function* argon2Blocks(
   ctx: ReturnType<typeof argon2Init>,
-  address: TArg<Uint32Array>
+  address: Uint32Array
 ): Generator<void, void> {
   const { type, mP, p, t, version, B, laneLen, lanes, segmentLen, perBlock } = ctx;
   // [address, input, zero_block] format so we can pass single U32 to block function
@@ -554,10 +545,10 @@ function* argon2Blocks(
 
 function argon2(
   type: Types,
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts>
-): TRet<Uint8Array> {
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts
+): Uint8Array<ArrayBuffer> {
   const address = new Uint32Array(3 * 256);
   const ctx = argon2Init(password, salt, type, opts);
   try {
@@ -603,10 +594,10 @@ function argon2(
  * ```
  */
 export const argon2d = (
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts> = {}
-): TRet<Uint8Array> => argon2(AT.Argon2d, password, salt, opts);
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts = {}
+): Uint8Array<ArrayBuffer> => argon2(AT.Argon2d, password, salt, opts);
 /**
  * Argon2i side-channel-resistant version.
  * @param password - password or input key material
@@ -622,10 +613,10 @@ export const argon2d = (
  * ```
  */
 export const argon2i = (
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts> = {}
-): TRet<Uint8Array> => argon2(AT.Argon2i, password, salt, opts);
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts = {}
+): Uint8Array<ArrayBuffer> => argon2(AT.Argon2i, password, salt, opts);
 /**
  * Argon2id, combining i+d, the most popular version from RFC 9106.
  * @param password - password or input key material
@@ -641,17 +632,17 @@ export const argon2i = (
  * ```
  */
 export const argon2id = (
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts> = {}
-): TRet<Uint8Array> => argon2(AT.Argon2id, password, salt, opts);
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts = {}
+): Uint8Array<ArrayBuffer> => argon2(AT.Argon2id, password, salt, opts);
 
 async function argon2Async(
   type: Types,
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts>
-): Promise<TRet<Uint8Array>> {
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts
+): Promise<Uint8Array<ArrayBuffer>> {
   const address = new Uint32Array(3 * 256);
   const ctx = argon2Init(password, salt, type, opts);
   try {
@@ -704,10 +695,10 @@ async function argon2Async(
  * ```
  */
 export const argon2dAsync = (
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts> = {}
-): Promise<TRet<Uint8Array>> => argon2Async(AT.Argon2d, password, salt, opts);
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts = {}
+): Promise<Uint8Array<ArrayBuffer>> => argon2Async(AT.Argon2d, password, salt, opts);
 /**
  * Argon2i async side-channel-resistant version.
  * @param password - password or input key material
@@ -723,10 +714,10 @@ export const argon2dAsync = (
  * ```
  */
 export const argon2iAsync = (
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts> = {}
-): Promise<TRet<Uint8Array>> => argon2Async(AT.Argon2i, password, salt, opts);
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts = {}
+): Promise<Uint8Array<ArrayBuffer>> => argon2Async(AT.Argon2i, password, salt, opts);
 /**
  * Argon2id async, combining i+d, the most popular version from RFC 9106.
  * @param password - password or input key material
@@ -742,7 +733,7 @@ export const argon2iAsync = (
  * ```
  */
 export const argon2idAsync = (
-  password: TArg<KDFInput>,
-  salt: TArg<KDFInput>,
-  opts: TArg<ArgonOpts> = {}
-): Promise<TRet<Uint8Array>> => argon2Async(AT.Argon2id, password, salt, opts);
+  password: KDFInput,
+  salt: KDFInput,
+  opts: ArgonOpts = {}
+): Promise<Uint8Array<ArrayBuffer>> => argon2Async(AT.Argon2id, password, salt, opts);
