@@ -499,13 +499,18 @@ function run(variant: string, platform: any, { describe, it } = BT, isSlow = fal
     if (!isSlow && variant === 'noble')
       it('wipes work buffers after progress and finalization errors', async () => {
         const error = new Error('injected failure');
-        const fill = Uint32Array.prototype.fill;
+        const fillU32 = Uint32Array.prototype.fill;
+        const fillI32 = Int32Array.prototype.fill;
         const digestInto = _BLAKE2b.prototype.digestInto;
         const wiped = new Set<number>();
         let finalizing = false;
         Uint32Array.prototype.fill = function (value, start, end) {
           if (value === 0 && start === undefined && end === undefined) wiped.add(this.length);
-          return fill.call(this, value, start, end);
+          return fillU32.call(this, value, start, end);
+        };
+        Int32Array.prototype.fill = function (value, start, end) {
+          if (value === 0 && start === undefined && end === undefined) wiped.add(this.length);
+          return fillI32.call(this, value, start, end);
         };
         _BLAKE2b.prototype.digestInto = function (out) {
           if (finalizing) throw error;
@@ -527,11 +532,12 @@ function run(variant: string, platform: any, { describe, it } = BT, isSlow = fal
               wiped.clear();
               await rejects(async () => derive('test password', 'saltsalt', opts), error);
               eql(wiped.has(8 * 256), true, 'matrix was wiped');
-              eql(wiped.has(3 * 256), true, 'address block was wiped');
+              eql(wiped.has(4 * 256), true, 'address block was wiped');
             }
           }
         } finally {
-          Uint32Array.prototype.fill = fill;
+          Uint32Array.prototype.fill = fillU32;
+          Int32Array.prototype.fill = fillI32;
           _BLAKE2b.prototype.digestInto = digestInto;
         }
       });

@@ -3,12 +3,11 @@
 Audited & minimal JS implementation of hash functions, MACs and KDFs.
 
 - 🔒 [**Audited**](#security) by an independent security firm
-- 🪶 Minimal: 2.8KB (gzipped) sha256, unused code is excluded from your builds
+- 🪶 Minimal: 2.7KB (gzipped) sha256, unused code is excluded from your builds
 - 🏎 Fast: hand-optimized for caveats of JS engines
 - 🔍 Reliable: chained / ACVP tests ensure correctness
-- 🔁 No unrolled loops: makes it easier to verify and reduces source code size up to 5x
+- 🔁 Reproducible generated hot loops: compact generators and differential tests keep them auditable
 - 🦘 Includes SHA, RIPEMD, BLAKE, HMAC, HKDF, PBKDF, Scrypt, Argon2
-- 🥈 Wrapper with identical API over native WebCrypto
 
 The library's initial development was funded by [Ethereum Foundation](https://ethereum.org/).
 
@@ -33,8 +32,6 @@ The library's initial development was funded by [Ethereum Foundation](https://et
 ## Usage
 
 > `npm install @noble/hashes`
-
-> `deno add jsr:@noble/hashes`
 
 We support all major platforms and runtimes.
 For React Native, you may need a [polyfill for getRandomValues](https://github.com/LinusU/react-native-get-random-values).
@@ -208,15 +205,6 @@ const scr3 = await scryptAsync(Uint8Array.from([1, 2, 3]), Uint8Array.from([4, 5
 - `dkLen` is the length of output bytes e.g. `32` or `64`
 - `onProgress` can be used with async version of the function to report progress to a user.
 - `maxmem` limits the scrypt workspace (`128 * r * (N + p + 1)` bytes) and the derived key (`dkLen` bytes) separately. It defaults to `1 GiB + 2 KiB` (`2**30 + 2**11`), enough for `N: 2**20, r: 8, p: 1`.
-
-On Apple M4, `N: 2**16` takes 0.1s and 64MB RAM; each increment of N doubles both,
-up to `N: 2**24` at 27s and 16GB. Mobile phones can be 1x-4x slower.
-
-> [!NOTE]
-> We support N larger than `2**20` where available, however,
-> not all JS engines support >= 2GB ArrayBuffer-s.
-> When using such N, you'll need to manually adjust `maxmem`, using formula above.
-> Other JS implementations don't support large N-s.
 
 #### argon2
 
@@ -404,7 +392,8 @@ multi-hour large-input tests `npm run test:slow`, ACVP LDT vectors `npm run test
 and memory-intensive KDF tests `npm run test:ultra`. The 9–17GiB scrypt cases require an
 explicitly provisioned machine and run separately with `npm run test:ultra:scrypt`.
 
-`test/misc` directory contains unrolled implementations (sha3, argon2) and misc helper scripts.
+`test/misc` contains generators for optimized Argon2, BLAKE1, BLAKE2, BLAKE3, legacy SHA-1/MD5,
+SHA2, SHA3, and scrypt cores, plus misc helper scripts.
 
 Some hashes are outside of scope of the library:
 - [Pedersen in micro-zk-proofs](https://github.com/paulmillr/micro-zk-proofs/blob/1ed5ce1253583b2e540eef7f3477fb52bf5344ff/src/pedersen.ts)
@@ -419,62 +408,55 @@ See [paulmillr.com/noble](https://paulmillr.com/noble/) for useful resources, ar
 npm run benchmark
 ```
 
-Benchmarks measured on Apple M4.
-
-The library could be 3x faster by utilizing loop unrolling. It isn't used because
-unrolling a) would increase bundle size b) make lib un-readable c) current perf is "fast enough"
-for most use-cases.
-
-If you need truly exemplar performance, switch to [awasm-noble](https://github.com/paulmillr/awasm-noble),
-which does unrolling in an auditable way and allows to achieve 10GB/s BLAKE3.
+Benchmarks measured on Apple M5 with Node.js 26.
 
 ```
 # 32B
-sha256 438 ns
-sha512 1219 ns
-sha3_256 1853 ns
-sha3_512 1864 ns
-kt128 1380 ns
-kt256 1370 ns
-turboshake128 1191 ns
-blake256 1335 ns
-blake2b 2186 ns
-blake2s 1055 ns
-blake3 981 ns
-ripemd160 563 ns
-md5 449 ns
-sha1 507 ns
-hmac(sha256) 1955 ns
-hmac(sha512) 5126 ns
-kmac256 6653 ns
-blake3(key) 1120 ns
+sha256 179 ns
+sha512 654 ns
+sha3_256 450 ns
+sha3_512 499 ns
+kt128 613 ns
+kt256 617 ns
+turboshake128 625 ns
+blake256 390 ns
+blake2b 592 ns
+blake2s 158 ns
+blake3 120 ns
+ripemd160 170 ns
+md5 256 ns
+sha1 267 ns
+hmac(sha256) 1117 ns
+hmac(sha512) 3049 ns
+kmac256 986 ns
+blake3(key) 564 ns
 
 # 1MB
-sha256 x 297 mib/sec
-sha512 x 130 mib/sec
-sha3_256 x 78.1 mib/sec
-sha3_512 x 41.9 mib/sec
-kt128 x 184 mib/sec
-kt256 x 147 mib/sec
-turboshake128 x 186 mib/sec
-blake256 x 56.7 mib/sec
-blake2b x 66.2 mib/sec
-blake2s x 62.9 mib/sec
-blake3 x 90 mib/sec
-ripemd160 x 179 mib/sec
-md5 x 275 mib/sec
-sha1 x 417 mib/sec
-hmac(sha256) x 290 mib/sec
-hmac(sha512) x 129 mib/sec
-kmac256 x 78.4 mib/sec
-blake3(key) x 90.5 mib/sec
+sha256 x 515 mib/sec
+sha512 x 229 mib/sec
+sha3_256 x 409 mib/sec
+sha3_512 x 234 mib/sec
+kt128 x 770 mib/sec
+kt256 x 661 mib/sec
+turboshake128 x 814 mib/sec
+blake256 x 435 mib/sec
+blake2b x 378 mib/sec
+blake2s x 644 mib/sec
+blake3 x 1.03 gib/sec
+ripemd160 x 636 mib/sec
+md5 x 882 mib/sec
+sha1 x 1.02 gib/sec
+hmac(sha256) x 506 mib/sec
+hmac(sha512) x 224 mib/sec
+kmac256 x 410 mib/sec
+blake3(key) x 1.03 gib/sec
 
 # KDF
-hkdf(sha256) x 249,100 ops/sec @ 4015 ns/op
-blake3(context) x 480,400 ops/sec @ 2081 ns/op
-pbkdf2(sha256, c: 2 ** 18) x 5 ops/sec @ 199 ms/op
-scrypt(n: 2 ** 19, r: 8, p: 1) x 1 ops/sec @ 751 ms/op
-argon2id(t: 1, m: 128MB) x 3 ops/sec @ 276 ms/op
+hkdf(sha256) x 385,000 ops/sec @ 2597 ns/op
+blake3(context) x 1,019,000 ops/sec @ 981 ns/op
+pbkdf2(sha256, c: 2 ** 18) x 8 ops/sec @ 113 ms/op
+scrypt(n: 2 ** 19, r: 8, p: 1) x 1 ops/sec @ 621 ms/op
+argon2id(t: 1, m: 128MB) x 6 ops/sec @ 146 ms/op
 ```
 
 ## License

@@ -20,7 +20,7 @@ import {
   _checkOutputLength,
   clean,
   copyBytes,
-  createHasher,
+  _createXOFHasher,
   _hashOnce,
   randomBytes,
   type Hash,
@@ -40,13 +40,21 @@ const _ffn = /* @__PURE__ */ BigInt(0xff);
 // Callers are still expected to supply SP 800-185-valid lengths
 // (`0 <= x < 2^2040`); this helper does not enforce that bound.
 // Minimal big-endian bytes of `n`, at least one byte long (SP 800-185 §2.3.1).
+// Callers pass numbers only as safe integers, where `%` and `/` by 256 are exact; this avoids
+// BigInt allocation for every realistic length.
 function encodeBytes(n: number | bigint): number[] {
-  n = BigInt(n);
+  if (typeof n === 'number') {
+    const res = [n % 256];
+    for (n = Math.floor(n / 256); n > 0; n = Math.floor(n / 256)) res.unshift(n % 256);
+    return res;
+  }
   const res = [Number(n & _ffn)];
   n >>= _8n;
   for (; n > 0; n >>= _8n) res.unshift(Number(n & _ffn));
   return res;
 }
+// Length in bits for the encoders: a safe number for every practical length, BigInt beyond.
+const bitLen = (len: number): number | bigint => (len < 2 ** 50 ? len * 8 : _8n * BigInt(len));
 
 // left_encode(n): byte count is prepended.
 function leftEncode(n: number | bigint): Uint8Array<ArrayBuffer> {
@@ -77,7 +85,9 @@ const abytesOrZero = (buf?: Uint8Array, title = '') => {
 // current element takes a whole block.
 // Callers only pass the fixed positive Keccak rates here (`168` or `136`);
 // `block <= 0` is not validated locally.
-const getPadding = (len: number, block: number) => new Uint8Array((block - (len % block)) % block);
+const padLen = (len: number, block: number) => (block - (len % block)) % block;
+// Padding is read-only update() input, so one never-written zero buffer serves every call.
+const ZERO_PAD = /* @__PURE__ */ new Uint8Array(200);
 /** Options for cSHAKE and related SP 800-185 functions. */
 export type cShakeOpts = ShakeOpts & {
   /** Optional personalization string mixed into domain separation. */
@@ -103,7 +113,7 @@ function bytepadUpdate(h: Keccak, ...chunks: Uint8Array[]): Keccak {
     hash.update(chunk);
     totalLen += chunk.length;
   }
-  hash.update(getPadding(totalLen, hash.blockLen));
+  hash.update(ZERO_PAD.subarray(0, padLen(totalLen, hash.blockLen)));
   return hash;
 }
 
@@ -114,9 +124,9 @@ function cshakePers(h: Keccak, opts: cShakeOpts = {}): Keccak {
   if (opts.personalization === undefined && opts.NISTfn === undefined) return hash;
   // bytepad(encode_string(N) || encode_string(S), rate)
   const fn = opts.NISTfn === undefined ? EMPTY_BUFFER : kdfInputToBytes(opts.NISTfn);
-  const fnLen = leftEncode(_8n * BigInt(fn.length)); // length in bits
+  const fnLen = leftEncode(bitLen(fn.length)); // length in bits
   const pers = abytesOrZero(opts.personalization, 'personalization');
-  const persLen = leftEncode(_8n * BigInt(pers.length)); // length in bits
+  const persLen = leftEncode(bitLen(pers.length)); // length in bits
   if (!fn.length && !pers.length) return hash;
   // SP 800-185 cSHAKE appends `00` instead of SHAKE's `1111`; in this Keccak implementation
   // that changes the delimited suffix byte from `0x1f` to `0x04` once N or S is non-empty.
@@ -129,7 +139,7 @@ const gencShake = (
   blockLen: number,
   outputLen: number
 ): CHashXOF<Keccak, cShakeOpts> =>
-  createHasher<Keccak, cShakeOpts>((opts: cShakeOpts = {}) =>
+  _createXOFHasher<Keccak, cShakeOpts>((opts: cShakeOpts = {}) =>
     cshakePers(new Keccak(blockLen, suffix, chooseLen(opts, outputLen), true), opts)
   );
 
@@ -197,6 +207,9 @@ export const cshake128: CHashXOF<Keccak, cShakeOpts> = /* @__PURE__ */ gencShake
  */
 export const cshake256: CHashXOF<Keccak, cShakeOpts> = /* @__PURE__ */ gencShake(0x1f, 136, 32);
 
+// Sponge state after absorbing bytepad(encode_string("KMAC") || encode_string(""), rate), per rate.
+const KMAC_PREFIX: Record<number, Uint32Array> = {};
+
 /**
  * Internal KMAC class.
  * SP 800-185 §8.4.1 still recommends keys at least as long as the target
@@ -214,16 +227,26 @@ export class _KMAC extends Keccak implements HashXOF<_KMAC> {
     opts = checkOpts({}, opts, 'opts', ['dkLen', 'personalization']);
     // Preload T = bytepad(encode_string("KMAC") || encode_string(S), rate); later updates append
     // newX = bytepad(encode_string(K), rate) || X and `finish()` appends right_encode(L or 0).
-    cshakePers(this, { NISTfn: 'KMAC', personalization: opts.personalization });
+    const personalization = opts.personalization;
+    // Without S, T is a public constant that ends on a rate boundary: reuse the absorbed state.
+    const prefix = personalization === undefined ? KMAC_PREFIX[blockLen] : undefined;
+    if (prefix !== undefined) {
+      this.state32.set(prefix);
+      this.suffix = 0x04; // what cshakePers() sets for a non-empty N
+    } else {
+      cshakePers(this, { NISTfn: 'KMAC', personalization });
+      if (personalization === undefined && this.pos === 0)
+        KMAC_PREFIX[blockLen] = this.state32.slice();
+    }
     abytes(key, undefined, 'key');
     // 1. newX = bytepad(encode_string(K), rate) || X || right_encode(L),
     // with `rate = this.blockLen`.
-    bytepadUpdate(this, leftEncode(_8n * BigInt(key.length)), key);
+    bytepadUpdate(this, leftEncode(bitLen(key.length)), key);
   }
   protected finish(): void {
     // SP 800-185 uses right_encode(L) for fixed-length KMAC and right_encode(0) for KMACXOF.
     // outputLen in bits
-    if (!this.finished) this.update(rightEncode(this.enableXOF ? 0 : _8n * BigInt(this.outputLen)));
+    if (!this.finished) this.update(rightEncode(this.enableXOF ? 0 : bitLen(this.outputLen)));
     super.finish();
   }
   _cloneInto(to?: _KMAC): _KMAC {
@@ -234,7 +257,8 @@ export class _KMAC extends Keccak implements HashXOF<_KMAC> {
       to = Object.create(Object.getPrototypeOf(this), {}) as _KMAC;
       to.state = this.state.slice();
       to.blockLen = this.blockLen;
-      to.state32 = u32(to.state);
+      to.state32 = to.stateI32Src = u32(to.state);
+      to.stateI32 = new Int32Array(to.state.buffer);
     }
     return super._cloneInto(to) as _KMAC;
   }
@@ -371,7 +395,7 @@ export class _TupleHash extends Keccak implements HashXOF<_TupleHash> {
     abytes(data);
     // SP 800-185 encodes each tuple element as
     // encode_string(X[i]) = left_encode(len(X[i])) || X[i].
-    super.update(leftEncode(_8n * BigInt(data.length)));
+    super.update(leftEncode(bitLen(data.length)));
     super.update(data);
     return this;
   }
@@ -380,7 +404,7 @@ export class _TupleHash extends Keccak implements HashXOF<_TupleHash> {
     // and right_encode(0) for TupleHashXOF.
     if (!this.finished)
       // outputLen in bits
-      super.update(rightEncode(this.enableXOF ? 0 : _8n * BigInt(this.outputLen)));
+      super.update(rightEncode(this.enableXOF ? 0 : bitLen(this.outputLen)));
     super.finish();
   }
   _cloneInto(to?: _TupleHash): _TupleHash {
@@ -552,7 +576,7 @@ export class _ParallelHash extends Keccak implements HashXOF<_ParallelHash> {
     // right_encode(L) with right_encode(0).
     super.update(rightEncode(this.chunksDone));
     // outputLen in bits
-    super.update(rightEncode(this.enableXOF ? 0 : _8n * BigInt(this.outputLen)));
+    super.update(rightEncode(this.enableXOF ? 0 : bitLen(this.outputLen)));
     super.finish();
   }
   // Overriding hides Keccak's flat implementation, which would otherwise be inherited
@@ -719,7 +743,7 @@ export type TurboshakeOpts = ShakeOpts & {
 };
 
 const genTurbo = (blockLen: number, outputLen: number) =>
-  createHasher<Keccak, TurboshakeOpts>((opts: TurboshakeOpts = {}) => {
+  _createXOFHasher<Keccak, TurboshakeOpts>((opts: TurboshakeOpts = {}) => {
     opts = checkOpts({}, opts, 'opts', ['dkLen', 'D']);
     const D = opts.D === undefined ? 0x1f : anumber(opts.D, 'D');
     // RFC 9861 §2.1 fixes the default `D = 0x1f`; §2.2 defines the 12-round
@@ -768,14 +792,16 @@ export const turboshake128: CHashXOF<Keccak, TurboshakeOpts> = /* @__PURE__ */ g
  */
 export const turboshake256: CHashXOF<Keccak, TurboshakeOpts> = /* @__PURE__ */ genTurbo(136, 64);
 
+const K12_ZERO = /* @__PURE__ */ Uint8Array.of(0);
 // Same as NIST rightEncode, but returns `[0]` for the zero string.
-// Callers still need to keep `x < 256^255` per RFC 9861 §3.3.
-function rightEncodeK12(n: number | bigint): Uint8Array<ArrayBuffer> {
-  n = BigInt(n);
+// Callers still need to keep `x < 256^255` per RFC 9861 §3.3. Callers pass safe-integer lengths
+// and chunk counts, where `%` and `/` by 256 are exact.
+function rightEncodeK12(n: number): Uint8Array<ArrayBuffer> {
+  if (n === 0) return K12_ZERO;
   const res: number[] = [];
-  for (; n > 0; n >>= _8n) res.unshift(Number(n & _ffn));
+  for (; n > 0; n = Math.floor(n / 256)) res.unshift(n % 256);
   res.push(res.length);
-  return Uint8Array.from(res);
+  return new Uint8Array(res);
 }
 
 /** K12 options. */
@@ -801,9 +827,6 @@ const K12_FINAL = /* @__PURE__ */ Uint8Array.from([0xff, 0xff]);
 export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> {
   readonly chunkLen = 8192;
   private leafHash?: Keccak;
-  // Pristine leaf instance cloned into `leafHash` per chunk, same pattern as _ParallelHash:
-  // streaming reuses two leaf allocations total instead of one per 8KB chunk.
-  private leafTemplate?: Keccak;
   // Reused chaining-value buffer for leaf digests.
   private leafCV?: Uint8Array;
   protected leafLen: number;
@@ -843,15 +866,27 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
         }
         // Secondary chunks S_1..S_(n-1) become fixed-length
         // CV_i = TurboSHAKE*(S_i, `0B`, 32|64) chaining values.
-        // Clone a pristine template instead of re-running the constructor;
-        // resurrects the just-digested leaf allocation in place.
-        this.leafTemplate ??= new Keccak(blockLen, 0x0b, leafLen, false, rounds);
-        this.leafHash = this.leafTemplate._cloneInto(this.leafHash);
+        // flushLeaf() already zeroed state via digestInto() -> destroy(); reset flags in place.
+        if (this.leafHash) {
+          const lh = this.leafHash as unknown as {
+            pos: number;
+            posOut: number;
+            finished: boolean;
+            destroyed: boolean;
+          };
+          lh.pos = 0;
+          lh.posOut = 0;
+          lh.finished = false;
+          lh.destroyed = false;
+        } else {
+          this.leafHash = new Keccak(blockLen, 0x0b, leafLen, false, rounds);
+        }
         this.chunksDone++;
         this.chunkPos = 0;
       }
       const take = Math.min(chunkLen - this.chunkPos, len - pos);
-      const chunk = data.subarray(pos, pos + take);
+      // Short inputs fit in the current chunk whole; skip the view allocation for them.
+      const chunk = take === len ? data : data.subarray(pos, pos + take);
       if (this.leafHash) this.leafHash.update(chunk);
       else super.update(chunk);
       this.chunkPos += take;
@@ -869,7 +904,8 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
     if (this.finished) return;
     const { personalization } = this;
     // RFC 9861 §3.2 forms S = M || C || length_encode(|C|) before any tree hashing logic.
-    this.update(personalization).update(rightEncodeK12(personalization.length));
+    if (personalization.length) this.update(personalization);
+    this.update(rightEncodeK12(personalization.length));
     // Leaf hash
     if (this.leafHash) {
       // Multi-chunk K12 appends
@@ -884,7 +920,6 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
   destroy(): void {
     super.destroy.call(this);
     if (this.leafHash) this.leafHash.destroy();
-    if (this.leafTemplate) this.leafTemplate.destroy();
     if (this.leafCV) clean(this.leafCV);
     // Personalization is copied on create/clone, so destroy can wipe it
     // without touching caller input.
@@ -906,13 +941,6 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
     else if (to.leafHash) {
       to.leafHash.destroy();
       to.leafHash = undefined;
-    }
-    // Cached leaf state is part of a reusable clone: stale destroyed or wrong-variant values
-    // otherwise fail or change the digest only after the replacement crosses a tree boundary.
-    if (this.leafTemplate) to.leafTemplate = this.leafTemplate._cloneInto(to.leafTemplate);
-    else if (to.leafTemplate) {
-      to.leafTemplate.destroy();
-      to.leafTemplate = undefined;
     }
     if (this.leafCV) {
       if (to.leafCV && to.leafCV.length === this.leafCV.length) to.leafCV.set(this.leafCV);
@@ -964,7 +992,7 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
  * });
  * ```
  */
-export const kt128: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ createHasher(
+export const kt128: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ _createXOFHasher(
   (opts: KangarooOpts = {}) => new _KangarooTwelve(168, 32, chooseLen(opts, 32), 12, opts)
 );
 /**
@@ -979,7 +1007,7 @@ export const kt128: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ creat
  * kt256(new Uint8Array([1, 2, 3]));
  * ```
  */
-export const kt256: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ createHasher(
+export const kt256: CHash<_KangarooTwelve, KangarooOpts> = /* @__PURE__ */ _createXOFHasher(
   (opts: KangarooOpts = {}) => new _KangarooTwelve(136, 64, chooseLen(opts, 64), 12, opts)
 );
 

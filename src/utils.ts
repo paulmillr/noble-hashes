@@ -135,6 +135,7 @@ export function isBytes(a: unknown): a is Uint8Array {
 // Shared error-message prefix builder. Only called on throw paths, so assert
 // success paths never pay for the string concatenation.
 const atitle = (title: string): string => (title ? `"${title}" ` : '');
+const hasOwn = (o: object, k: PropertyKey) => Object.prototype.hasOwnProperty.call(o, k);
 
 /**
  * Asserts something is a non-negative integer.
@@ -284,23 +285,9 @@ const aobject = (value: Record<string, any>, label: string) => {
     Object.prototype.toString.call(value) !== '[object Object]'
   )
     throw new TypeError(
-      (label === 'object' ? '' : `"${label}" `) + 'expected object, got type=' + typeof value
+      atitle(label === 'object' ? '' : label) + 'expected object, got type=' + typeof value
     );
 };
-
-const hasOwn = (o: object, k: PropertyKey) => Object.prototype.hasOwnProperty.call(o, k);
-// Reads a known option key. Own properties win; inherited values are rejected unless they come
-// from this realm's Object.prototype, which is treated as pollution and ignored (default used).
-function getOwnOption(opts: object, key: string): unknown {
-  if (hasOwn(opts, key)) return (opts as any)[key];
-  if (!(key in opts)) return undefined;
-  for (let p = Object.getPrototypeOf(opts); p !== null; p = Object.getPrototypeOf(p)) {
-    if (!hasOwn(p, key)) continue;
-    if (p === Object.prototype) return undefined; // pollution: ignore
-    throw new TypeError(`"${key}" option must be an own property`);
-  }
-  return undefined;
-}
 
 const aopts = (value: Record<string, any>, label: string) => {
   aobject(value, label);
@@ -310,8 +297,7 @@ const aopts = (value: Record<string, any>, label: string) => {
     throw new TypeError(`"${label}" expected object, got ArrayBuffer view`);
   // Object.assign() treats an own "__proto__" source key as a write to the target's legacy
   // prototype setter. Reject it before merging so inherited option values cannot be injected.
-  if (Object.prototype.hasOwnProperty.call(value, '__proto__'))
-    throw new TypeError(`"${label}.__proto__" is not allowed`);
+  if (hasOwn(value, '__proto__')) throw new TypeError(`"${label}.__proto__" is not allowed`);
 };
 
 /**
@@ -793,10 +779,7 @@ export const validateObject = (
     const val = object[fieldName];
     // Runtime objects such as Field instances intentionally satisfy required method slots
     // via their shared prototype.
-    if (
-      !Object.prototype.hasOwnProperty.call(object, fieldName) &&
-      (isOpt ? val !== undefined : expectedType !== 'function')
-    ) {
+    if (!hasOwn(object, fieldName) && (isOpt ? val !== undefined : expectedType !== 'function')) {
       throw new TypeError(`${label} is invalid: expected own property`);
     }
     if (isOpt && val === undefined) return;
@@ -845,12 +828,18 @@ export function checkOpts<T1 extends EmptyObj, T2 extends EmptyObj>(
     Object.getOwnPropertyNames(opts).length === Object.keys(opts).length
   )
     return merged as T1 & T2;
-  const known = keys.concat(Object.keys(defaults));
-  for (const k of known) {
+  for (const k of keys.concat(Object.keys(defaults))) {
     // Object.assign() only copies own enumerable keys: pick up own non-enumerable ones too.
     if (hasOwn(opts, k)) {
       if (!Object.prototype.propertyIsEnumerable.call(opts, k)) merged[k] = (opts as any)[k];
-    } else getOwnOption(opts, k); // throws on non-pollution inherited values, else default
+    } else if (k in opts) {
+      // Reject inherited option keys unless they come from polluted Object.prototype.
+      for (let p = proto; p !== null; p = Object.getPrototypeOf(p)) {
+        if (!hasOwn(p, k)) continue;
+        if (p === Object.prototype) break; // pollution: ignore
+        throw new TypeError(`"${k}" option must be an own property`);
+      }
+    }
   }
   return merged as T1 & T2;
 }
@@ -1027,6 +1016,120 @@ export type CHash<T extends Hash<T> = Hash<any>, Opts = undefined> = {
 export type CHashXOF<T extends HashXOF<T> = HashXOF<any>, Opts = undefined> = CHash<T, Opts>;
 
 /**
+ * Wraps a stateful hash with a bounded direct path for ordinary byte arrays.
+ * Algorithm-specific padding, scratch leasing, reentry, and cleanup remain inside `direct`.
+ * @param stateful - Existing createHasher-compatible fallback.
+ * @param maxLen - Largest input length accepted by the direct path, inclusive.
+ * @param direct - Closed short-input implementation.
+ * @param onlyDefaultOpts - Whether any supplied options object must use the stateful path.
+ * @returns Frozen callable hash with the stateful wrapper's public metadata.
+ * @example
+ * Wrap a one-block implementation whose padding accepts at most 55 input bytes.
+ * ```ts
+ * const hash = _wrapShortHash(stateful, 55, direct);
+ * ```
+ */
+export function _wrapShortHash<T extends Hash<T>, Opts = undefined>(
+  stateful: CHash<T, Opts>,
+  maxLen: number,
+  direct: (input: Uint8Array, len: number) => Uint8Array,
+  onlyDefaultOpts = false
+): CHash<T, Opts> {
+  const U8_PROTOTYPE = Uint8Array.prototype;
+  const GET_PROTOTYPE = Object.getPrototypeOf;
+  const IS_VIEW = ArrayBuffer.isView;
+  const HAS_OWN = Object.prototype.hasOwnProperty;
+  const GET_TAG = Object.getOwnPropertyDescriptor(
+    GET_PROTOTYPE(U8_PROTOTYPE),
+    Symbol.toStringTag
+  )!.get!;
+  const oneShot: any = (msg: Uint8Array, opts?: Opts) =>
+    // These intrinsic checks cannot invoke input-controlled code: Proxies fail isView before
+    // getPrototypeOf, while subclasses, Buffer, cross-realm views, and forged metadata stay on the
+    // stateful path. Passing all checks guarantees a plain Uint8Array, so abytes(msg) is skipped.
+    (onlyDefaultOpts && opts !== undefined) ||
+    !IS_VIEW(msg) ||
+    GET_PROTOTYPE(msg) !== U8_PROTOTYPE ||
+    GET_TAG.call(msg) !== 'Uint8Array' ||
+    HAS_OWN.call(msg, 'length') ||
+    HAS_OWN.call(msg, 'buffer') ||
+    HAS_OWN.call(msg, 'byteOffset') ||
+    HAS_OWN.call(msg, 'byteLength') ||
+    msg.length > maxLen
+      ? (stateful as any)(msg, opts)
+      : direct(msg, msg.length);
+  return Object.freeze(Object.assign(oneShot, stateful)) as CHash<T, Opts>;
+}
+
+function _initHasher<T extends Hash<T>, Opts = undefined>(
+  hashC: any,
+  hashCons: HasherCons<T, Opts>,
+  info?: HashInfo
+): CHash<T, Opts> {
+  const tmp = hashCons(undefined as Opts);
+  hashC.outputLen = tmp.outputLen;
+  hashC.blockLen = tmp.blockLen;
+  hashC.canXOF = tmp.canXOF;
+  hashC.create = (opts?: Opts) => hashCons(opts as Opts);
+  if (info) Object.assign(hashC, info);
+  return Object.freeze(hashC) as CHash<T, Opts>;
+}
+
+/**
+ * Internal factory for library-owned fixed-output hashes with static metadata and `outputLen`.
+ * Avoids pulling `checkOpts` and `_checkOutputLength` into tree-shaken bundles.
+ * @param hashCons - hash constructor or factory
+ * @param info - library-owned metadata such as DER OID
+ * @returns Frozen callable hash wrapper with `.create()`.
+ * @example
+ * ```ts
+ * import { _createHasher } from '@noble/hashes/utils.js';
+ * import { sha256 } from '@noble/hashes/sha2.js';
+ * const wrapped = _createHasher(sha256.create);
+ * wrapped(new Uint8Array([1]));
+ * ```
+ * @internal
+ */
+export function _createHasher<T extends Hash<T>, Opts = undefined>(
+  hashCons: HasherCons<T, Opts>,
+  info?: HashInfo
+): CHash<T, Opts> {
+  const hashC = (msg: Uint8Array, opts?: Opts): Uint8Array<ArrayBuffer> => {
+    const h = hashCons(opts as Opts);
+    try {
+      return h.update(msg).digest();
+    } catch (error) {
+      h.destroy();
+      throw error;
+    }
+  };
+  return _initHasher(hashC, hashCons, info);
+}
+
+/**
+ * Internal factory for library-owned XOF / variable-output hashes. Validates `outputLen` before
+ * absorbing input via `_hashOnce`, without pulling public `createHasher`'s `info` checks.
+ * @param hashCons - hash constructor or factory
+ * @param info - library-owned metadata such as DER OID
+ * @returns Frozen callable hash wrapper with `.create()`.
+ * @example
+ * ```ts
+ * import { _createXOFHasher } from '@noble/hashes/utils.js';
+ * import { shake128 } from '@noble/hashes/sha3.js';
+ * const wrapped = _createXOFHasher(shake128.create);
+ * wrapped(new Uint8Array([1]));
+ * ```
+ * @internal
+ */
+export function _createXOFHasher<T extends Hash<T>, Opts = undefined>(
+  hashCons: HasherCons<T, Opts>,
+  info?: HashInfo
+): CHash<T, Opts> {
+  const hashC = (msg: Uint8Array, opts?: Opts) => _hashOnce(hashCons(opts as Opts), msg);
+  return _initHasher(hashC, hashCons, info);
+}
+
+/**
  * Creates a callable hash function from a stateful class constructor.
  * @param hashCons - hash constructor or factory
  * @param info - optional metadata such as DER OID
@@ -1051,14 +1154,7 @@ export function createHasher<T extends Hash<T>, Opts = undefined>(
   if (typeof hashCons !== 'function')
     throw new TypeError('"hashCons" expected function, got type=' + typeof hashCons);
   info = checkOpts({}, info, 'info', ['oid']) as HashInfo;
-  const hashC: any = (msg: Uint8Array, opts?: Opts) => _hashOnce(hashCons(opts as Opts), msg);
-  const tmp = hashCons(undefined);
-  hashC.outputLen = tmp.outputLen;
-  hashC.blockLen = tmp.blockLen;
-  hashC.canXOF = tmp.canXOF;
-  hashC.create = (opts?: Opts) => hashCons(opts);
-  Object.assign(hashC, info);
-  return Object.freeze(hashC) as CHash<T, Opts>;
+  return _createXOFHasher(hashCons, info);
 }
 
 /**

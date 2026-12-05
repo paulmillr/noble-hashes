@@ -2,88 +2,138 @@
  * RFC 7914 Scrypt KDF. Can be used to create a key from password and salt.
  * @module
  */
-import { pbkdf2, _pbkdf2Into } from './pbkdf2.ts';
-import { sha256 } from './sha2.ts';
+import { hmac } from './hmac.ts';
+import { _SHA256 } from './sha2.ts';
 // prettier-ignore
-import { abytes, anumber, asyncLoop, checkOpts, _checkOutputLength, clean, copyBytes, kdfInputToBytes, rotl, swap32IfBE, u32, type KDFInput } from './utils.ts';
+import {
+  abytes, anumber, asyncLoop,
+  checkOpts, _checkOutputLength, clean, copyBytes, _createHasher, createView, kdfInputToBytes,
+  swap32IfBE,
+  type KDFInput
+} from './utils.ts';
 
-// The main Scrypt loop: uses Salsa extensively.
-// Six versions of the function were tried, this is the fastest one.
-// RFC 7914 §3 / §4 step 2 applies Salsa20/8 to one 16-word (64-byte) block
-// after xor'ing two such blocks.
-// The local `y*` snapshot keeps the xor input stable even when `out` aliases `prev` or `input`.
-// prettier-ignore
-function XorAndSalsa(
-  prev: Uint32Array,
-  pi: number,
-  input: Uint32Array,
-  ii: number,
-  out: Uint32Array,
-  oi: number
-) {
-  // Based on https://cr.yp.to/salsa20.html and RFC 7914's Salsa20/8 core.
-  // Xor blocks
-  let y00 = prev[pi++] ^ input[ii++], y01 = prev[pi++] ^ input[ii++];
-  let y02 = prev[pi++] ^ input[ii++], y03 = prev[pi++] ^ input[ii++];
-  let y04 = prev[pi++] ^ input[ii++], y05 = prev[pi++] ^ input[ii++];
-  let y06 = prev[pi++] ^ input[ii++], y07 = prev[pi++] ^ input[ii++];
-  let y08 = prev[pi++] ^ input[ii++], y09 = prev[pi++] ^ input[ii++];
-  let y10 = prev[pi++] ^ input[ii++], y11 = prev[pi++] ^ input[ii++];
-  let y12 = prev[pi++] ^ input[ii++], y13 = prev[pi++] ^ input[ii++];
-  let y14 = prev[pi++] ^ input[ii++], y15 = prev[pi++] ^ input[ii++];
-  // Save state to temporary variables (salsa)
-  let x00 = y00, x01 = y01, x02 = y02, x03 = y03,
-      x04 = y04, x05 = y05, x06 = y06, x07 = y07,
-      x08 = y08, x09 = y09, x10 = y10, x11 = y11,
-      x12 = y12, x13 = y13, x14 = y14, x15 = y15;
-  // Main loop (salsa)
-  for (let i = 0; i < 8; i += 2) {
-    x04 ^= rotl(x00 + x12 | 0,  7); x08 ^= rotl(x04 + x00 | 0,  9);
-    x12 ^= rotl(x08 + x04 | 0, 13); x00 ^= rotl(x12 + x08 | 0, 18);
-    x09 ^= rotl(x05 + x01 | 0,  7); x13 ^= rotl(x09 + x05 | 0,  9);
-    x01 ^= rotl(x13 + x09 | 0, 13); x05 ^= rotl(x01 + x13 | 0, 18);
-    x14 ^= rotl(x10 + x06 | 0,  7); x02 ^= rotl(x14 + x10 | 0,  9);
-    x06 ^= rotl(x02 + x14 | 0, 13); x10 ^= rotl(x06 + x02 | 0, 18);
-    x03 ^= rotl(x15 + x11 | 0,  7); x07 ^= rotl(x03 + x15 | 0,  9);
-    x11 ^= rotl(x07 + x03 | 0, 13); x15 ^= rotl(x11 + x07 | 0, 18);
-    x01 ^= rotl(x00 + x03 | 0,  7); x02 ^= rotl(x01 + x00 | 0,  9);
-    x03 ^= rotl(x02 + x01 | 0, 13); x00 ^= rotl(x03 + x02 | 0, 18);
-    x06 ^= rotl(x05 + x04 | 0,  7); x07 ^= rotl(x06 + x05 | 0,  9);
-    x04 ^= rotl(x07 + x06 | 0, 13); x05 ^= rotl(x04 + x07 | 0, 18);
-    x11 ^= rotl(x10 + x09 | 0,  7); x08 ^= rotl(x11 + x10 | 0,  9);
-    x09 ^= rotl(x08 + x11 | 0, 13); x10 ^= rotl(x09 + x08 | 0, 18);
-    x12 ^= rotl(x15 + x14 | 0,  7); x13 ^= rotl(x12 + x15 | 0,  9);
-    x14 ^= rotl(x13 + x12 | 0, 13); x15 ^= rotl(x14 + x13 | 0, 18);
-  }
-  // Write output (salsa)
-  out[oi++] = (y00 + x00) | 0; out[oi++] = (y01 + x01) | 0;
-  out[oi++] = (y02 + x02) | 0; out[oi++] = (y03 + x03) | 0;
-  out[oi++] = (y04 + x04) | 0; out[oi++] = (y05 + x05) | 0;
-  out[oi++] = (y06 + x06) | 0; out[oi++] = (y07 + x07) | 0;
-  out[oi++] = (y08 + x08) | 0; out[oi++] = (y09 + x09) | 0;
-  out[oi++] = (y10 + x10) | 0; out[oi++] = (y11 + x11) | 0;
-  out[oi++] = (y12 + x12) | 0; out[oi++] = (y13 + x13) | 0;
-  out[oi++] = (y14 + x14) | 0; out[oi++] = (y15 + x15) | 0;
-}
+// byteSwap32 swaps element-wise, so it is equally correct on Int32Array views.
+const swapWordsIfBE = swap32IfBE as unknown as (u: Int32Array) => void;
 
-function BlockMix(input: Uint32Array, ii: number, out: Uint32Array, oi: number, r: number) {
-  // The block B is `r` 128-byte chunks, i.e. `2r` 16-word (64-byte) Salsa blocks.
-  let head = oi + 0;
-  let tail = oi + 16 * r;
-  for (let i = 0; i < 16; i++) out[tail + i] = input[ii + (2 * r - 1) * 16 + i]; // X ← B[2r−1]
-  for (let i = 0; i < r; i++, head += 16, ii += 16) {
-    // RFC 7914 §4 step 3 outputs `Y[0], Y[2], ...` first, then `Y[1], Y[3], ...`;
-    // `head` and `tail` lay out those even/odd halves in place.
-    XorAndSalsa(out, tail, input, ii, out, head); // head[i] = Salsa(blockIn[2*i] ^ tail[i-1])
-    if (i > 0) tail += 16; // First iteration overwrites tmp value in tail
-    // tail[i] = Salsa(blockIn[2*i+1] ^ head[i])
-    XorAndSalsa(out, head, input, (ii += 16), out, tail);
+// Plain SHA-256 hasher for HMAC. Scrypt only calls `.create()`, so the exported `sha256`'s short
+// one-shot path would be dead weight in scrypt-only bundles; the digests are identical.
+const scryptSha256 = /* @__PURE__ */ _createHasher(() => new _SHA256());
+
+// Exact PBKDF2-HMAC-SHA256(c=1) subset used by RFC 7914's two PBKDF2 stages.
+// This deliberately mirrors the generic engine's conversion, allocation, clone, truncation,
+// destruction, and error order while omitting its variable-hash/options/feedback machinery.
+// When `out` is given, the derived bytes are written into that caller-owned workspace.
+function scryptPbkdf2(password: KDFInput, salt: KDFInput, dkLen: number, out?: Uint8Array) {
+  const p = kdfInputToBytes(password, 'password');
+  try {
+    const s = kdfInputToBytes(salt, 'salt');
+    try {
+      const DK = out ?? new Uint8Array(dkLen);
+      const { iHash, oHash, outputLen } = hmac.create(scryptSha256, p);
+      const u = new Uint8Array(outputLen);
+      const counter = new Uint8Array(4);
+      const view = createView(counter);
+      const salted = iHash._cloneInto().update(s);
+      const work = oHash._cloneInto();
+      // The generic c=1 engine captures these feedback clone methods even though c=1 has no
+      // feedback round. Preserve the two observable property reads for patched prototype accessors.
+      void iHash._cloneInto;
+      void oHash._cloneInto;
+      for (let ti = 1, pos = 0; pos < dkLen; ti++, pos += outputLen) {
+        const Ti = DK.subarray(pos, pos + outputLen);
+        view.setInt32(0, ti, false);
+        salted._cloneInto(work).update(counter).digestInto(u);
+        oHash._cloneInto(work).update(u).digestInto(u);
+        Ti.set(u.subarray(0, Ti.length));
+      }
+      iHash.destroy();
+      oHash.destroy();
+      salted.destroy();
+      work.destroy();
+      clean(u);
+      return DK as Uint8Array<ArrayBuffer>;
+    } finally {
+      // Uint8Array inputs belong to the caller; only wipe our UTF-8 conversion.
+      if (typeof salt === 'string') clean(s);
+    }
+  } finally {
+    if (typeof password === 'string') clean(p);
   }
 }
 
 // 128*r*(N+p+1) for N=2**20, r=8, p=1: 1 GiB main table plus 2 KiB workspace.
-const SCRYPT_DEFAULT_MAXMEM = 128 * 8 * (2 ** 20 + 1 + 1);
+const SCRYPT_DEFAULT_MAXMEM = 0x40000800; // 128 * 8 * (2 ** 20 + 2) = 1 GiB + 2 KiB
 
+// BEGIN generated scrypt scalar BlockMix
+// Generated by test/misc/unrolled-scrypt.js. Do not edit by hand.
+// Carrying the chaining block in scalars over Int32Array avoids JSC uint32 bit-31 deopts and
+// reloading every 64-byte Salsa output. Indexed loads/stores hoist bounds checks; one Salsa20/8
+// double-round body runs four times per 64-byte half-block, alternating head/tail halves.
+// prettier-ignore
+function BlockMix(
+  input: Int32Array,
+  ii: number,
+  out: Int32Array,
+  oi: number,
+  r: number
+) {
+  let head = oi;
+  let tail = oi + 16 * r;
+  const si = ii + (2 * r - 1) * 16;
+  let s00 = input[si], s01 = input[si + 1];
+  let s02 = input[si + 2], s03 = input[si + 3];
+  let s04 = input[si + 4], s05 = input[si + 5];
+  let s06 = input[si + 6], s07 = input[si + 7];
+  let s08 = input[si + 8], s09 = input[si + 9];
+  let s10 = input[si + 10], s11 = input[si + 11];
+  let s12 = input[si + 12], s13 = input[si + 13];
+  let s14 = input[si + 14], s15 = input[si + 15];
+  for (let block = 0; block < 2 * r; block++) {
+  s00 ^= input[ii]; s01 ^= input[ii + 1];
+  s02 ^= input[ii + 2]; s03 ^= input[ii + 3];
+  s04 ^= input[ii + 4]; s05 ^= input[ii + 5];
+  s06 ^= input[ii + 6]; s07 ^= input[ii + 7];
+  s08 ^= input[ii + 8]; s09 ^= input[ii + 9];
+  s10 ^= input[ii + 10]; s11 ^= input[ii + 11];
+  s12 ^= input[ii + 12]; s13 ^= input[ii + 13];
+  s14 ^= input[ii + 14]; s15 ^= input[ii + 15];
+  ii += 16;
+  let x00 = s00, x01 = s01, x02 = s02, x03 = s03,
+      x04 = s04, x05 = s05, x06 = s06, x07 = s07,
+      x08 = s08, x09 = s09, x10 = s10, x11 = s11,
+      x12 = s12, x13 = s13, x14 = s14, x15 = s15;
+  for (let round = 0; round < 4; round++) {
+    { const t = (x00 + x12) | 0; x04 ^= (t << 7) | (t >>> 25); } { const t = (x04 + x00) | 0; x08 ^= (t << 9) | (t >>> 23); }
+    { const t = (x08 + x04) | 0; x12 ^= (t << 13) | (t >>> 19); } { const t = (x12 + x08) | 0; x00 ^= (t << 18) | (t >>> 14); }
+    { const t = (x05 + x01) | 0; x09 ^= (t << 7) | (t >>> 25); } { const t = (x09 + x05) | 0; x13 ^= (t << 9) | (t >>> 23); }
+    { const t = (x13 + x09) | 0; x01 ^= (t << 13) | (t >>> 19); } { const t = (x01 + x13) | 0; x05 ^= (t << 18) | (t >>> 14); }
+    { const t = (x10 + x06) | 0; x14 ^= (t << 7) | (t >>> 25); } { const t = (x14 + x10) | 0; x02 ^= (t << 9) | (t >>> 23); }
+    { const t = (x02 + x14) | 0; x06 ^= (t << 13) | (t >>> 19); } { const t = (x06 + x02) | 0; x10 ^= (t << 18) | (t >>> 14); }
+    { const t = (x15 + x11) | 0; x03 ^= (t << 7) | (t >>> 25); } { const t = (x03 + x15) | 0; x07 ^= (t << 9) | (t >>> 23); }
+    { const t = (x07 + x03) | 0; x11 ^= (t << 13) | (t >>> 19); } { const t = (x11 + x07) | 0; x15 ^= (t << 18) | (t >>> 14); }
+    { const t = (x00 + x03) | 0; x01 ^= (t << 7) | (t >>> 25); } { const t = (x01 + x00) | 0; x02 ^= (t << 9) | (t >>> 23); }
+    { const t = (x02 + x01) | 0; x03 ^= (t << 13) | (t >>> 19); } { const t = (x03 + x02) | 0; x00 ^= (t << 18) | (t >>> 14); }
+    { const t = (x05 + x04) | 0; x06 ^= (t << 7) | (t >>> 25); } { const t = (x06 + x05) | 0; x07 ^= (t << 9) | (t >>> 23); }
+    { const t = (x07 + x06) | 0; x04 ^= (t << 13) | (t >>> 19); } { const t = (x04 + x07) | 0; x05 ^= (t << 18) | (t >>> 14); }
+    { const t = (x10 + x09) | 0; x11 ^= (t << 7) | (t >>> 25); } { const t = (x11 + x10) | 0; x08 ^= (t << 9) | (t >>> 23); }
+    { const t = (x08 + x11) | 0; x09 ^= (t << 13) | (t >>> 19); } { const t = (x09 + x08) | 0; x10 ^= (t << 18) | (t >>> 14); }
+    { const t = (x15 + x14) | 0; x12 ^= (t << 7) | (t >>> 25); } { const t = (x12 + x15) | 0; x13 ^= (t << 9) | (t >>> 23); }
+    { const t = (x13 + x12) | 0; x14 ^= (t << 13) | (t >>> 19); } { const t = (x14 + x13) | 0; x15 ^= (t << 18) | (t >>> 14); }
+  }
+  const o = block & 1 ? tail : head;
+  s00 = (s00 + x00) | 0; out[o] = s00; s01 = (s01 + x01) | 0; out[o + 1] = s01;
+  s02 = (s02 + x02) | 0; out[o + 2] = s02; s03 = (s03 + x03) | 0; out[o + 3] = s03;
+  s04 = (s04 + x04) | 0; out[o + 4] = s04; s05 = (s05 + x05) | 0; out[o + 5] = s05;
+  s06 = (s06 + x06) | 0; out[o + 6] = s06; s07 = (s07 + x07) | 0; out[o + 7] = s07;
+  s08 = (s08 + x08) | 0; out[o + 8] = s08; s09 = (s09 + x09) | 0; out[o + 9] = s09;
+  s10 = (s10 + x10) | 0; out[o + 10] = s10; s11 = (s11 + x11) | 0; out[o + 11] = s11;
+  s12 = (s12 + x12) | 0; out[o + 12] = s12; s13 = (s13 + x13) | 0; out[o + 13] = s13;
+  s14 = (s14 + x14) | 0; out[o + 14] = s14; s15 = (s15 + x15) | 0; out[o + 15] = s15;
+  if (block & 1) tail += 16;
+  else head += 16;
+  }
+}
+// END generated scrypt scalar BlockMix
 /**
  * Scrypt options:
  * - `N` is cpu/mem work factor (power of 2 e.g. `2**18`)
@@ -169,25 +219,28 @@ function scryptInit(password: KDFInput, salt: KDFInput, _opts?: ScryptOpts) {
   // Both PBKDF2 stages use the same password, even across yields and progress callbacks.
   const bytes = kdfInputToBytes(password, 'password');
   // Validate salt before allocating (and zeroing) the up-to-maxmem workspace below. Strings are
-  // always valid; pbkdf2 still owns (and wipes) their UTF-8 copy, so only check non-strings here.
+  // always valid; scryptPbkdf2 owns (and wipes) their UTF-8 copy, so only check non-strings here.
   if (typeof salt !== 'string') abytes(salt, undefined, 'salt');
   const pwd = typeof password === 'string' ? bytes : copyBytes(bytes);
   let B: Uint8Array | undefined;
-  let V: Uint32Array;
-  let tmp: Uint32Array;
+  let V: Int32Array;
+  let tmp: Int32Array;
   try {
     const workspace = new Uint8Array(blockSize * p);
     B = workspace;
-    _pbkdf2Into(workspace, sha256, pwd, salt);
-    V = u32(new Uint8Array(blockSize * N));
-    tmp = u32(new Uint8Array(blockSize));
+    // [B0...Bp−1] ← PBKDF2HMAC-SHA256(Passphrase, Salt, 1, blockSize*ParallelizationFactor)
+    // Since it has only one iteration there is no reason to use async variant
+    scryptPbkdf2(pwd, salt, workspace.length, workspace);
+    // Int32Array avoids JSC uint32 bit-31 speculation deopts while matching exact memory budget.
+    V = new Int32Array(blockSize32 * N);
+    tmp = new Int32Array(blockSize32);
   } catch (error) {
     clean(pwd);
     if (B) clean(B);
     throw error;
   }
-  const B32 = u32(B);
-  let blockMixCb = () => {};
+  const B32 = new Int32Array(B.buffer, B.byteOffset, B.byteLength >>> 2);
+  let blockMixCb: (() => void) | undefined;
   if (onProgress) {
     const totalBlockMix = 2 * N * p;
     // Invoke callback if progress changes from 10.01 to 10.02
@@ -216,13 +269,13 @@ function scryptOutput(
   pwd: Uint8Array,
   dkLen: number,
   B: Uint8Array,
-  V: Uint32Array,
-  tmp: Uint32Array
+  V: Int32Array,
+  tmp: Int32Array
 ): Uint8Array<ArrayBuffer> {
   // Shared final PBKDF2-and-cleanup step: keep the derived key, wipe the scrypt workspace
   // and the password snapshot.
   try {
-    return pbkdf2(sha256, pwd, B, { c: 1, dkLen });
+    return scryptPbkdf2(pwd, B, dkLen);
   } finally {
     clean(B, V, tmp, pwd);
   }
@@ -269,16 +322,23 @@ export function scrypt(
     salt,
     opts
   );
-  swap32IfBE(B32);
+  swapWordsIfBE(B32);
+  const mask = N - 1;
   for (let pi = 0; pi < p; pi++) {
     const Pi = blockSize32 * pi;
     for (let i = 0; i < blockSize32; i++) V[i] = B32[Pi + i]; // V[0] = B[i]
     for (let i = 0, pos = 0; i < N - 1; i++) {
       BlockMix(V, pos, V, (pos += blockSize32), r); // V[i] = BlockMix(V[i-1]);
-      blockMixCb();
+      if (blockMixCb) blockMixCb();
     }
     BlockMix(V, (N - 1) * blockSize32, B32, Pi, r); // Process last element
-    blockMixCb();
+    if (blockMixCb) blockMixCb();
+    // Ping-pong between B32[Pi..] and tmp so XOR runs in place while preserving DRAM MLP.
+    // N is an even power of 2 >= 2, so the final result always lands back in B32[Pi..].
+    let cur = B32;
+    let curOff = Pi;
+    let next = tmp;
+    let nextOff = 0;
     for (let i = 0; i < N; i++) {
       // First u32 of the last 64-byte block (u32 is LE)
       // RFC 7914 Integerify(X) uses the whole last 64-byte block, but mod N
@@ -286,14 +346,31 @@ export function scrypt(
       // this implementation caps N at 2^32.
       // & (N - 1) is % N as N is a power of 2, N & (N - 1) = 0 is checked
       // above; >>> 0 for unsigned, input fits in u32.
-      const j = (B32[Pi + blockSize32 - 16] & (N - 1)) >>> 0; // j = Integrify(X) % iterations
-      // tmp = B ^ V[j]
-      for (let k = 0; k < blockSize32; k++) tmp[k] = B32[Pi + k] ^ V[j * blockSize32 + k];
-      BlockMix(tmp, 0, B32, Pi, r); // B = BlockMix(B ^ V[j])
-      blockMixCb();
+      const j = (cur[curOff + blockSize32 - 16] & mask) >>> 0; // j = Integrify(X) % iterations
+      const vj = j * blockSize32;
+      for (let k = 0; k < blockSize32; k += 8) {
+        const cp = curOff + k;
+        const vp = vj + k;
+        cur[cp] ^= V[vp];
+        cur[cp + 1] ^= V[vp + 1];
+        cur[cp + 2] ^= V[vp + 2];
+        cur[cp + 3] ^= V[vp + 3];
+        cur[cp + 4] ^= V[vp + 4];
+        cur[cp + 5] ^= V[vp + 5];
+        cur[cp + 6] ^= V[vp + 6];
+        cur[cp + 7] ^= V[vp + 7];
+      }
+      BlockMix(cur, curOff, next, nextOff, r); // next = BlockMix(cur ^ V[j])
+      const ta = cur;
+      cur = next;
+      next = ta;
+      const to = curOff;
+      curOff = nextOff;
+      nextOff = to;
+      if (blockMixCb) blockMixCb();
     }
   }
-  swap32IfBE(B32);
+  swapWordsIfBE(B32);
   return scryptOutput(pwd, dkLen, B, V, tmp);
 }
 
@@ -341,7 +418,8 @@ export async function scryptAsync(
   );
   // One failure handler covers both yield boundaries without putting the hot loops in a try block.
   const abort = () => clean(B, V, tmp, pwd);
-  swap32IfBE(B32);
+  swapWordsIfBE(B32);
+  const mask = N - 1;
   for (let pi = 0; pi < p; pi++) {
     const Pi = blockSize32 * pi;
     for (let i = 0; i < blockSize32; i++) V[i] = B32[Pi + i]; // V[0] = B[i]
@@ -351,12 +429,16 @@ export async function scryptAsync(
       asyncTick,
       () => {
         BlockMix(V, pos, V, (pos += blockSize32), r); // V[i] = BlockMix(V[i-1]);
-        blockMixCb();
+        if (blockMixCb) blockMixCb();
       },
       abort
     );
     BlockMix(V, (N - 1) * blockSize32, B32, Pi, r); // Process last element
-    blockMixCb();
+    if (blockMixCb) blockMixCb();
+    let cur = B32;
+    let curOff = Pi;
+    let next = tmp;
+    let nextOff = 0;
     await asyncLoop(
       N,
       asyncTick,
@@ -367,15 +449,32 @@ export async function scryptAsync(
         // this implementation caps N at 2^32.
         // & (N - 1) is % N as N is a power of 2, N & (N - 1) = 0 is checked
         // above; >>> 0 for unsigned, input fits in u32.
-        const j = (B32[Pi + blockSize32 - 16] & (N - 1)) >>> 0; // j = Integrify(X) % iterations
-        // tmp = B ^ V[j]
-        for (let k = 0; k < blockSize32; k++) tmp[k] = B32[Pi + k] ^ V[j * blockSize32 + k];
-        BlockMix(tmp, 0, B32, Pi, r); // B = BlockMix(B ^ V[j])
-        blockMixCb();
+        const j = (cur[curOff + blockSize32 - 16] & mask) >>> 0; // j = Integrify(X) % iterations
+        const vj = j * blockSize32;
+        for (let k = 0; k < blockSize32; k += 8) {
+          const cp = curOff + k;
+          const vp = vj + k;
+          cur[cp] ^= V[vp];
+          cur[cp + 1] ^= V[vp + 1];
+          cur[cp + 2] ^= V[vp + 2];
+          cur[cp + 3] ^= V[vp + 3];
+          cur[cp + 4] ^= V[vp + 4];
+          cur[cp + 5] ^= V[vp + 5];
+          cur[cp + 6] ^= V[vp + 6];
+          cur[cp + 7] ^= V[vp + 7];
+        }
+        BlockMix(cur, curOff, next, nextOff, r); // next = BlockMix(cur ^ V[j])
+        const ta = cur;
+        cur = next;
+        next = ta;
+        const to = curOff;
+        curOff = nextOff;
+        nextOff = to;
+        if (blockMixCb) blockMixCb();
       },
       abort
     );
   }
-  swap32IfBE(B32);
+  swapWordsIfBE(B32);
   return scryptOutput(pwd, dkLen, B, V, tmp);
 }
