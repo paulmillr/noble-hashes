@@ -22,17 +22,15 @@
  * - blake512: G1b: rotr 24 -> 25, G2b: rotr 63 -> 11
  * @module
  */
-import { BSIGMA, G1s, G2s } from './_blake.ts';
+import { BSIGMA } from './_blake.ts';
 import { SHA224_IV, SHA256_IV, SHA384_IV, SHA512_IV } from './_md.ts';
 import * as u64 from './_u64.ts';
 // prettier-ignore
-import { abytes, aexists, aoutput, checkOpts, clean, createHasher, createView, type CHash, type Hash } from './utils.ts';
+import { _createHasher, abytes, aexists, aoutput, checkOpts, clean, createView, type CHash, type Hash } from './utils.ts';
 
-// Unrealized speed-up: G1b/G2b call the tiny u64.* helpers (rotations, split adds) across
-// the module boundary, which V8 does not inline — u64.add's {h,l} return even allocates
-// per call. File-local copies of the helpers measured ~15% faster blake512 on Node 24.
-// Kept deduplicated in _u64 for auditability. Also doesn't matter for bundles
-// which don't do `import`.
+// BLAKE-224/256 and BLAKE-384/512 use generated loop-form scalar cores: one serial-G round body
+// over locals, with message words and companion constants read through BSIGMA. Fully unrolled
+// split-u64 BLAKE-512 bodies are too large for V8's optimizing tier and gain nothing on JSC.
 
 /** Blake1 options. Basically just `salt`. */
 export type BlakeOpts = {
@@ -41,7 +39,7 @@ export type BlakeOpts = {
 };
 
 // Shared unsalted sentinel, sized for the 64-bit path and reused by the 32-bit path via prefix.
-const EMPTY_SALT = /* @__PURE__ */ new Uint32Array(8);
+const EMPTY_SALT = /* @__PURE__ */ new Int32Array(8);
 
 abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
   readonly canXOF = false;
@@ -52,7 +50,7 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
   // For partial updates less than block size
   protected buffer: Uint8Array;
   protected view: DataView;
-  protected salt: Uint32Array;
+  protected salt: Int32Array;
   abstract compress(view: DataView, offset: number, withLength?: boolean): void;
   protected abstract get(): number[];
   // Each state layout must own this call site. At a monomorphic site TurboFan inlines get()/set()
@@ -65,7 +63,7 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
   readonly outputLen: number;
   private lengthFlag: number;
   private counterLen: number;
-  protected constants: Uint32Array;
+  protected constants: Int32Array;
 
   constructor(
     blockLen: number,
@@ -73,7 +71,7 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
     lengthFlag: number,
     counterLen: number,
     saltLen: number,
-    constants: Uint32Array,
+    constants: Int32Array,
     opts: BlakeOpts = {}
   ) {
     opts = checkOpts({}, opts, 'opts', ['salt']);
@@ -88,11 +86,11 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
       let slt = salt;
       abytes(slt, 4 * saltLen, 'salt');
       // if (slt.length !== 4 * saltLen) throw new Error('wrong salt length');
-      const salt32 = (this.salt = new Uint32Array(saltLen));
+      const salt32 = (this.salt = new Int32Array(saltLen));
       const sv = createView(slt);
       this.constants = constants.slice();
       for (let i = 0, offset = 0; i < salt32.length; i++, offset += 4) {
-        salt32[i] = sv.getUint32(offset, false);
+        salt32[i] = sv.getInt32(offset, false);
         this.constants[i] ^= salt32[i];
       }
     } else {
@@ -208,373 +206,372 @@ abstract class BLAKE1<T extends BLAKE1<T>> implements Hash<T> {
   }
 }
 
-// Blake1-512 / Blake1-384 constant table `C512`.
-// Stored as sixteen 64-bit constants split into `[high32, low32]` halves so
-// the Blake1-64 path can reuse one layout for both `v8..v15` initialization
-// and the permuted constant lookups.
-const B64C = /* @__PURE__ */ Uint32Array.from([
+// Blake1-256 / Blake1-224 constant table `C256` (first 16 words of `C512`).
+const B32C = /* @__PURE__ */ Int32Array.from([
   0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344, 0xa4093822, 0x299f31d0, 0x082efa98, 0xec4e6c89,
   0x452821e6, 0x38d01377, 0xbe5466cf, 0x34e90c6c, 0xc0ac29b7, 0xc97c50dd, 0x3f84d5b5, 0xb5470917,
-  0x9216d5d9, 0x8979fb1b, 0xd1310ba6, 0x98dfb5ac, 0x2ffd72db, 0xd01adfb7, 0xb8e1afed, 0x6a267e96,
-  0xba7c9045, 0xf12c7f99, 0x24a19947, 0xb3916cf7, 0x0801f2e2, 0x858efc16, 0x636920d8, 0x71574e69,
 ]);
-// Blake1-256 / Blake1-224 constant table `C256`, derived as the first half of `C512`.
-const B32C = /* @__PURE__ */ B64C.slice(0, 16);
+// Blake1-512 / Blake1-384 constant table `C512`, split into signed Int32Array `[high32, low32]`.
+const B64C = /* @__PURE__ */ (() => {
+  const t = new Int32Array(32);
+  t.set(B32C);
+  t.set(
+    [
+      0x9216d5d9, 0x8979fb1b, 0xd1310ba6, 0x98dfb5ac, 0x2ffd72db, 0xd01adfb7, 0xb8e1afed,
+      0x6a267e96, 0xba7c9045, 0xf12c7f99, 0x24a19947, 0xb3916cf7, 0x0801f2e2, 0x858efc16,
+      0x636920d8, 0x71574e69,
+    ],
+    16
+  );
+  return t;
+})();
 
-// Blake1-256 IV cloned from SHA-256.
-const B256_IV = /* @__PURE__ */ SHA256_IV.slice();
-// Blake1-224 IV cloned from SHA-224.
-const B224_IV = /* @__PURE__ */ SHA224_IV.slice();
+// Blake1-256 IV cloned from SHA-256 as signed Int32Array.
+const B256_IV = /* @__PURE__ */ Int32Array.from(SHA256_IV);
+// Blake1-224 IV cloned from SHA-224 as signed Int32Array.
+const B224_IV = /* @__PURE__ */ Int32Array.from(SHA224_IV);
 // Blake1-384 IV cloned from the SHA-384 high-then-low 32-bit halves.
-const B384_IV = /* @__PURE__ */ SHA384_IV.slice();
+const B384_IV = /* @__PURE__ */ Int32Array.from(SHA384_IV);
 // Blake1-512 IV cloned from the SHA-512 high-then-low 32-bit halves.
-const B512_IV = /* @__PURE__ */ SHA512_IV.slice();
+const B512_IV = /* @__PURE__ */ Int32Array.from(SHA512_IV);
 
-// Precompute the odd/even companion constants used by all 14 Blake1-32 rounds.
-// Each pair stores `u[sigma[2i + 1]]` then `u[sigma[2i]]`, matching the `G1s` / `G2s` xor order.
-function generateTBL256() {
-  const TBL = [];
-  for (let i = 0, j = 0; i < 14; i++, j += 16) {
-    for (let offset = 1; offset < 16; offset += 2) {
-      TBL.push(B32C[BSIGMA[j + offset]]);
-      TBL.push(B32C[BSIGMA[j + offset - 1]]);
-    }
-  }
-  return new Uint32Array(TBL);
-}
-// Full 14-round companion-constant table for Blake1-32.
-const TBL256 = /* @__PURE__ */ generateTBL256();
-
-// Shared synchronous message-word scratch for the 32-bit Blake1 path.
-const BLAKE256_W = /* @__PURE__ */ new Uint32Array(16);
+// Blake1-256 companion constant for each flat 14-round schedule position: G mixes m[sigma[2i]] with
+// c[sigma[2i + 1]] and vice versa, so position k pairs with k ^ 1 inside its 16-entry row.
+const B256_T = /* @__PURE__ */ (() => {
+  const t = new Int32Array(224);
+  for (let k = 0; k < 224; k++) t[k] = B32C[BSIGMA[k ^ 1]];
+  return t;
+})();
+// Off-heap synchronous message-word scratch for the 32-bit Blake1 path, wiped after every block.
+const B256_W = /* @__PURE__ */ new Int32Array(/* @__PURE__ */ new ArrayBuffer(64));
 
 class BLAKE1_32B extends BLAKE1<BLAKE1_32B> {
-  private v0: number;
-  private v1: number;
-  private v2: number;
-  private v3: number;
-  private v4: number;
-  private v5: number;
-  private v6: number;
-  private v7: number;
-  constructor(outputLen: number, IV: Uint32Array, lengthFlag: number, opts: BlakeOpts = {}) {
+  protected S: Int32Array;
+  constructor(outputLen: number, IV: Int32Array, lengthFlag: number, opts: BlakeOpts = {}) {
     super(64, outputLen, lengthFlag, 8, 4, B32C, opts);
-    this.v0 = IV[0] | 0;
-    this.v1 = IV[1] | 0;
-    this.v2 = IV[2] | 0;
-    this.v3 = IV[3] | 0;
-    this.v4 = IV[4] | 0;
-    this.v5 = IV[5] | 0;
-    this.v6 = IV[6] | 0;
-    this.v7 = IV[7] | 0;
+    this.S = IV.slice();
   }
-  protected get(): [number, number, number, number, number, number, number, number] {
-    const { v0, v1, v2, v3, v4, v5, v6, v7 } = this;
-    return [v0, v1, v2, v3, v4, v5, v6, v7];
-  }
-  // prettier-ignore
-  protected set(
-    v0: number, v1: number, v2: number, v3: number, v4: number, v5: number, v6: number, v7: number
-  ): void {
-    this.v0 = v0 | 0;
-    this.v1 = v1 | 0;
-    this.v2 = v2 | 0;
-    this.v3 = v3 | 0;
-    this.v4 = v4 | 0;
-    this.v5 = v5 | 0;
-    this.v6 = v6 | 0;
-    this.v7 = v7 | 0;
+  protected get(): number[] {
+    return this.S as unknown as number[];
   }
   _cloneInto(to?: BLAKE1_32B): BLAKE1_32B {
-    (to ||= new (this.constructor as any)() as BLAKE1_32B).set(...this.get());
+    (to ||= new (this.constructor as any)() as BLAKE1_32B).S.set(this.S);
     return this._cloneIntoMeta(to);
   }
   destroy(): void {
     super.destroy();
-    this.set(0, 0, 0, 0, 0, 0, 0, 0);
+    clean(this.S);
   }
+  // BEGIN generated BLAKE1-256 compression
+  // Generated by test/misc/unrolled-blake1.js from the BLAKE submission SIGMA. Do not edit.
+  // Staged 4-chain loop form with binary `| 0` additions and Int32Array state/scratch/constants
+  // keeps V8 and JSC in int32 arithmetic without bloating bundle size.
+  // prettier-ignore
   compress(view: DataView, offset: number, withLength = true): void {
-    for (let i = 0; i < 16; i++, offset += 4) BLAKE256_W[i] = view.getUint32(offset, false);
-    // Cannot reuse blake2s compress: Blake1 mixes each message word with the companion constants
-    // precomputed in `TBL256`, rather than using the raw schedule words directly.
-    let v00 = this.v0 | 0;
-    let v01 = this.v1 | 0;
-    let v02 = this.v2 | 0;
-    let v03 = this.v3 | 0;
-    let v04 = this.v4 | 0;
-    let v05 = this.v5 | 0;
-    let v06 = this.v6 | 0;
-    let v07 = this.v7 | 0;
-    let v08 = this.constants[0] | 0;
-    let v09 = this.constants[1] | 0;
-    let v10 = this.constants[2] | 0;
-    let v11 = this.constants[3] | 0;
-    // Blake1-32 injects the 64-bit bit counter as `[t0, t0, t1, t1]` across `v12..v15`; the
-    // final all-padding block passes `withLength = false`, leaving these lanes as raw constants.
+    const W = B256_W, H = this.S;
+    for (let i = 0; i < 16; i++) W[i] = view.getInt32(offset + 4 * i, false);
+    let v00 = H[0], v01 = H[1], v02 = H[2], v03 = H[3];
+    let v04 = H[4], v05 = H[5], v06 = H[6], v07 = H[7];
+    const K = this.constants;
+    let v08 = K[0], v09 = K[1], v10 = K[2], v11 = K[3];
     const bits = withLength ? this.length * 8 : 0;
-    const h = u64.fromNumH(bits);
-    const l = u64.fromNumL(bits);
-    let v12 = (this.constants[4] ^ l) >>> 0;
-    let v13 = (this.constants[5] ^ l) >>> 0;
-    let v14 = (this.constants[6] ^ h) >>> 0;
-    let v15 = (this.constants[7] ^ h) >>> 0;
-    // prettier-ignore
-    for (let i = 0, k = 0, j = 0; i < 14; i++) {
-      ({ a: v00, b: v04, c: v08, d: v12 } = G1s(v00, v04, v08, v12, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v00, b: v04, c: v08, d: v12 } = G2s(v00, v04, v08, v12, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v01, b: v05, c: v09, d: v13 } = G1s(v01, v05, v09, v13, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v01, b: v05, c: v09, d: v13 } = G2s(v01, v05, v09, v13, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v02, b: v06, c: v10, d: v14 } = G1s(v02, v06, v10, v14, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v02, b: v06, c: v10, d: v14 } = G2s(v02, v06, v10, v14, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v03, b: v07, c: v11, d: v15 } = G1s(v03, v07, v11, v15, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v03, b: v07, c: v11, d: v15 } = G2s(v03, v07, v11, v15, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v00, b: v05, c: v10, d: v15 } = G1s(v00, v05, v10, v15, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v00, b: v05, c: v10, d: v15 } = G2s(v00, v05, v10, v15, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v01, b: v06, c: v11, d: v12 } = G1s(v01, v06, v11, v12, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v01, b: v06, c: v11, d: v12 } = G2s(v01, v06, v11, v12, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v02, b: v07, c: v08, d: v13 } = G1s(v02, v07, v08, v13, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v02, b: v07, c: v08, d: v13 } = G2s(v02, v07, v08, v13, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v03, b: v04, c: v09, d: v14 } = G1s(v03, v04, v09, v14, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
-      ({ a: v03, b: v04, c: v09, d: v14 } = G2s(v03, v04, v09, v14, BLAKE256_W[BSIGMA[k++]] ^ TBL256[j++]));
+    let v12 = K[4] ^ (bits | 0), v13 = K[5] ^ (bits | 0);
+    let v14 = K[6] ^ ((bits / 4294967296) | 0), v15 = K[7] ^ ((bits / 4294967296) | 0);
+    const S = BSIGMA, T = B256_T;
+    for (let j = 0; j < 224; j += 16) {
+      v00 = (((v00 + (W[S[j]] ^ T[j])) | 0) + v04) | 0;
+      v01 = (((v01 + (W[S[j + 2]] ^ T[j + 2])) | 0) + v05) | 0;
+      v02 = (((v02 + (W[S[j + 4]] ^ T[j + 4])) | 0) + v06) | 0;
+      v03 = (((v03 + (W[S[j + 6]] ^ T[j + 6])) | 0) + v07) | 0;
+      v12 ^= v00; v12 = (v12 >>> 16) | (v12 << 16);
+      v13 ^= v01; v13 = (v13 >>> 16) | (v13 << 16);
+      v14 ^= v02; v14 = (v14 >>> 16) | (v14 << 16);
+      v15 ^= v03; v15 = (v15 >>> 16) | (v15 << 16);
+      v08 = (v08 + v12) | 0;
+      v09 = (v09 + v13) | 0;
+      v10 = (v10 + v14) | 0;
+      v11 = (v11 + v15) | 0;
+      v04 ^= v08; v04 = (v04 >>> 12) | (v04 << 20);
+      v05 ^= v09; v05 = (v05 >>> 12) | (v05 << 20);
+      v06 ^= v10; v06 = (v06 >>> 12) | (v06 << 20);
+      v07 ^= v11; v07 = (v07 >>> 12) | (v07 << 20);
+      v00 = (((v00 + (W[S[j + 1]] ^ T[j + 1])) | 0) + v04) | 0;
+      v01 = (((v01 + (W[S[j + 3]] ^ T[j + 3])) | 0) + v05) | 0;
+      v02 = (((v02 + (W[S[j + 5]] ^ T[j + 5])) | 0) + v06) | 0;
+      v03 = (((v03 + (W[S[j + 7]] ^ T[j + 7])) | 0) + v07) | 0;
+      v12 ^= v00; v12 = (v12 >>> 8) | (v12 << 24);
+      v13 ^= v01; v13 = (v13 >>> 8) | (v13 << 24);
+      v14 ^= v02; v14 = (v14 >>> 8) | (v14 << 24);
+      v15 ^= v03; v15 = (v15 >>> 8) | (v15 << 24);
+      v08 = (v08 + v12) | 0;
+      v09 = (v09 + v13) | 0;
+      v10 = (v10 + v14) | 0;
+      v11 = (v11 + v15) | 0;
+      v04 ^= v08; v04 = (v04 >>> 7) | (v04 << 25);
+      v05 ^= v09; v05 = (v05 >>> 7) | (v05 << 25);
+      v06 ^= v10; v06 = (v06 >>> 7) | (v06 << 25);
+      v07 ^= v11; v07 = (v07 >>> 7) | (v07 << 25);
+      v00 = (((v00 + (W[S[j + 8]] ^ T[j + 8])) | 0) + v05) | 0;
+      v01 = (((v01 + (W[S[j + 10]] ^ T[j + 10])) | 0) + v06) | 0;
+      v02 = (((v02 + (W[S[j + 12]] ^ T[j + 12])) | 0) + v07) | 0;
+      v03 = (((v03 + (W[S[j + 14]] ^ T[j + 14])) | 0) + v04) | 0;
+      v15 ^= v00; v15 = (v15 >>> 16) | (v15 << 16);
+      v12 ^= v01; v12 = (v12 >>> 16) | (v12 << 16);
+      v13 ^= v02; v13 = (v13 >>> 16) | (v13 << 16);
+      v14 ^= v03; v14 = (v14 >>> 16) | (v14 << 16);
+      v10 = (v10 + v15) | 0;
+      v11 = (v11 + v12) | 0;
+      v08 = (v08 + v13) | 0;
+      v09 = (v09 + v14) | 0;
+      v05 ^= v10; v05 = (v05 >>> 12) | (v05 << 20);
+      v06 ^= v11; v06 = (v06 >>> 12) | (v06 << 20);
+      v07 ^= v08; v07 = (v07 >>> 12) | (v07 << 20);
+      v04 ^= v09; v04 = (v04 >>> 12) | (v04 << 20);
+      v00 = (((v00 + (W[S[j + 9]] ^ T[j + 9])) | 0) + v05) | 0;
+      v01 = (((v01 + (W[S[j + 11]] ^ T[j + 11])) | 0) + v06) | 0;
+      v02 = (((v02 + (W[S[j + 13]] ^ T[j + 13])) | 0) + v07) | 0;
+      v03 = (((v03 + (W[S[j + 15]] ^ T[j + 15])) | 0) + v04) | 0;
+      v15 ^= v00; v15 = (v15 >>> 8) | (v15 << 24);
+      v12 ^= v01; v12 = (v12 >>> 8) | (v12 << 24);
+      v13 ^= v02; v13 = (v13 >>> 8) | (v13 << 24);
+      v14 ^= v03; v14 = (v14 >>> 8) | (v14 << 24);
+      v10 = (v10 + v15) | 0;
+      v11 = (v11 + v12) | 0;
+      v08 = (v08 + v13) | 0;
+      v09 = (v09 + v14) | 0;
+      v05 ^= v10; v05 = (v05 >>> 7) | (v05 << 25);
+      v06 ^= v11; v06 = (v06 >>> 7) | (v06 << 25);
+      v07 ^= v08; v07 = (v07 >>> 7) | (v07 << 25);
+      v04 ^= v09; v04 = (v04 >>> 7) | (v04 << 25);
     }
-    this.v0 = (this.v0 ^ v00 ^ v08 ^ this.salt[0]) >>> 0;
-    this.v1 = (this.v1 ^ v01 ^ v09 ^ this.salt[1]) >>> 0;
-    this.v2 = (this.v2 ^ v02 ^ v10 ^ this.salt[2]) >>> 0;
-    this.v3 = (this.v3 ^ v03 ^ v11 ^ this.salt[3]) >>> 0;
-    this.v4 = (this.v4 ^ v04 ^ v12 ^ this.salt[0]) >>> 0;
-    this.v5 = (this.v5 ^ v05 ^ v13 ^ this.salt[1]) >>> 0;
-    this.v6 = (this.v6 ^ v06 ^ v14 ^ this.salt[2]) >>> 0;
-    this.v7 = (this.v7 ^ v07 ^ v15 ^ this.salt[3]) >>> 0;
-    clean(BLAKE256_W);
+    for (let i = 0; i < 16; i++) W[i] = 0;
+    const s = this.salt;
+    H[0] ^= v00 ^ v08 ^ s[0]; H[1] ^= v01 ^ v09 ^ s[1];
+    H[2] ^= v02 ^ v10 ^ s[2]; H[3] ^= v03 ^ v11 ^ s[3];
+    H[4] ^= v04 ^ v12 ^ s[0]; H[5] ^= v05 ^ v13 ^ s[1];
+    H[6] ^= v06 ^ v14 ^ s[2]; H[7] ^= v07 ^ v15 ^ s[3];
   }
+  // END generated BLAKE1-256 compression
 }
 
-// Shared Blake1-64 work vector storing 16 working words as adjacent high/low 32-bit halves.
-const BBUF = /* @__PURE__ */ new Uint32Array(32);
-// Shared synchronous message-word scratch for the 64-bit Blake1 path.
-const BLAKE512_W = /* @__PURE__ */ new Uint32Array(32);
-
-// Precompute the high/low companion constants used by all 16 Blake1-64 rounds.
-// Each quartet stores `u[sigma[2i + 1]]` high/low halves, then `u[sigma[2i]]` high/low halves.
-function generateTBL512() {
-  const TBL = [];
-  for (let r = 0, k = 0; r < 16; r++, k += 16) {
-    for (let offset = 1; offset < 16; offset += 2) {
-      TBL.push(B64C[BSIGMA[k + offset] * 2 + 0]);
-      TBL.push(B64C[BSIGMA[k + offset] * 2 + 1]);
-      TBL.push(B64C[BSIGMA[k + offset - 1] * 2 + 0]);
-      TBL.push(B64C[BSIGMA[k + offset - 1] * 2 + 1]);
-    }
+// Shared synchronous message-word scratch for the 64-bit Blake1 path, wiped after every block.
+const B512_W = /* @__PURE__ */ new Int32Array(32);
+// Pre-doubled BLAKE1-512 SIGMA schedule (`2 * BSIGMA[k]`) for split-u64 word indexing.
+const BSIGMA2 = /* @__PURE__ */ (() => {
+  const t = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) t[i] = BSIGMA[i] << 1;
+  return t;
+})();
+// Blake1-512 companion constants as [high, low] for each flat 16-round schedule position k:
+// c[sigma[k ^ 1]], derived at import before any instance can expose `B64C` as its constants.
+const B512_T = /* @__PURE__ */ (() => {
+  const t = new Int32Array(512);
+  for (let k = 0; k < 256; k++) {
+    t[2 * k] = B64C[2 * BSIGMA[k ^ 1]];
+    t[2 * k + 1] = B64C[2 * BSIGMA[k ^ 1] + 1];
   }
-  return new Uint32Array(TBL);
-}
-// Full 16-round companion-constant table as high/low halves.
-const TBL512 = /* @__PURE__ */ generateTBL512();
+  return t;
+})();
 
-// Blake1-64 first half-round with rotations `32` and `25`; `k` is the half-call schedule index.
-function G1b(a: number, b: number, c: number, d: number, msg: Uint32Array, k: number) {
-  const Xpos = 2 * BSIGMA[k];
-  const Xl = msg[Xpos + 1] ^ TBL512[k * 2 + 1], Xh = msg[Xpos] ^ TBL512[k * 2]; // prettier-ignore
-  let Al = BBUF[2 * a + 1], Ah = BBUF[2 * a]; // prettier-ignore
-  let Bl = BBUF[2 * b + 1], Bh = BBUF[2 * b]; // prettier-ignore
-  let Cl = BBUF[2 * c + 1], Ch = BBUF[2 * c]; // prettier-ignore
-  let Dl = BBUF[2 * d + 1], Dh = BBUF[2 * d]; // prettier-ignore
-  // v[a] = (v[a] + v[b] + x) | 0;
-  const ll = u64.add3L(Al, Bl, Xl);
-  Ah = u64.add3H(ll, Ah, Bh, Xh) >>> 0;
-  Al = (ll | 0) >>> 0;
-  // v[d] = rotr(v[d] ^ v[a], 32)
-  let xh = Dh ^ Ah, xl = Dl ^ Al; // prettier-ignore
-  Dh = u64.rotr32H(xh, xl);
-  Dl = u64.rotr32L(xh, xl);
-  // v[c] = (v[c] + v[d]) | 0;
-  ({ h: Ch, l: Cl } = u64.add(Ch, Cl, Dh, Dl));
-  // v[b] = rotr(v[b] ^ v[c], 25)
-  xh = Bh ^ Ch;
-  xl = Bl ^ Cl;
-  Bh = u64.rotrSH(xh, xl, 25);
-  Bl = u64.rotrSL(xh, xl, 25);
-  BBUF[2 * a + 1] = Al;
-  BBUF[2 * a] = Ah;
-  BBUF[2 * b + 1] = Bl;
-  BBUF[2 * b] = Bh;
-  BBUF[2 * c + 1] = Cl;
-  BBUF[2 * c] = Ch;
-  BBUF[2 * d + 1] = Dl;
-  BBUF[2 * d] = Dh;
-}
-
-// Blake1-64 second half-round with rotations `16` and `11`; `k` is the half-call schedule index.
-function G2b(a: number, b: number, c: number, d: number, msg: Uint32Array, k: number) {
-  const Xpos = 2 * BSIGMA[k];
-  const Xl = msg[Xpos + 1] ^ TBL512[k * 2 + 1], Xh = msg[Xpos] ^ TBL512[k * 2]; // prettier-ignore
-  let Al = BBUF[2 * a + 1], Ah = BBUF[2 * a]; // prettier-ignore
-  let Bl = BBUF[2 * b + 1], Bh = BBUF[2 * b]; // prettier-ignore
-  let Cl = BBUF[2 * c + 1], Ch = BBUF[2 * c]; // prettier-ignore
-  let Dl = BBUF[2 * d + 1], Dh = BBUF[2 * d]; // prettier-ignore
-  // v[a] = (v[a] + v[b] + x) | 0;
-  const ll = u64.add3L(Al, Bl, Xl);
-  Ah = u64.add3H(ll, Ah, Bh, Xh);
-  Al = ll | 0;
-  // v[d] = rotr(v[d] ^ v[a], 16)
-  let xh = Dh ^ Ah, xl = Dl ^ Al; // prettier-ignore
-  Dh = u64.rotrSH(xh, xl, 16);
-  Dl = u64.rotrSL(xh, xl, 16);
-  // v[c] = (v[c] + v[d]) | 0;
-  ({ h: Ch, l: Cl } = u64.add(Ch, Cl, Dh, Dl));
-  // v[b] = rotr(v[b] ^ v[c], 11)
-  xh = Bh ^ Ch;
-  xl = Bl ^ Cl;
-  Bh = u64.rotrSH(xh, xl, 11);
-  Bl = u64.rotrSL(xh, xl, 11);
-  BBUF[2 * a + 1] = Al;
-  BBUF[2 * a] = Ah;
-  BBUF[2 * b + 1] = Bl;
-  BBUF[2 * b] = Bh;
-  BBUF[2 * c + 1] = Cl;
-  BBUF[2 * c] = Ch;
-  BBUF[2 * d + 1] = Dl;
-  BBUF[2 * d] = Dh;
-}
-
-// Legacy field names keep the local `l/h` spelling, but array/state order stays `[high, low]` to
-// match the IV tables and `BBUF` layout.
 class BLAKE1_64B extends BLAKE1<BLAKE1_64B> {
-  private v0l: number;
-  private v0h: number;
-  private v1l: number;
-  private v1h: number;
-  private v2l: number;
-  private v2h: number;
-  private v3l: number;
-  private v3h: number;
-  private v4l: number;
-  private v4h: number;
-  private v5l: number;
-  private v5h: number;
-  private v6l: number;
-  private v6h: number;
-  private v7l: number;
-  private v7h: number;
-  constructor(outputLen: number, IV: Uint32Array, lengthFlag: number, opts: BlakeOpts = {}) {
+  protected S: Int32Array;
+  constructor(outputLen: number, IV: Int32Array, lengthFlag: number, opts: BlakeOpts = {}) {
     super(128, outputLen, lengthFlag, 16, 8, B64C, opts);
-    this.v0l = IV[0] | 0;
-    this.v0h = IV[1] | 0;
-    this.v1l = IV[2] | 0;
-    this.v1h = IV[3] | 0;
-    this.v2l = IV[4] | 0;
-    this.v2h = IV[5] | 0;
-    this.v3l = IV[6] | 0;
-    this.v3h = IV[7] | 0;
-    this.v4l = IV[8] | 0;
-    this.v4h = IV[9] | 0;
-    this.v5l = IV[10] | 0;
-    this.v5h = IV[11] | 0;
-    this.v6l = IV[12] | 0;
-    this.v6h = IV[13] | 0;
-    this.v7l = IV[14] | 0;
-    this.v7h = IV[15] | 0;
+    this.S = IV.slice();
   }
-  // prettier-ignore
-  protected get(): [
-    number, number, number, number, number, number, number, number,
-    number, number, number, number, number, number, number, number
-  ] {
-    let { v0l, v0h, v1l, v1h, v2l, v2h, v3l, v3h, v4l, v4h, v5l, v5h, v6l, v6h, v7l, v7h } = this;
-    return [v0l, v0h, v1l, v1h, v2l, v2h, v3l, v3h, v4l, v4h, v5l, v5h, v6l, v6h, v7l, v7h];
-  }
-  // prettier-ignore
-  protected set(
-    v0l: number, v0h: number, v1l: number, v1h: number,
-    v2l: number, v2h: number, v3l: number, v3h: number,
-    v4l: number, v4h: number, v5l: number, v5h: number,
-    v6l: number, v6h: number, v7l: number, v7h: number
-  ): void {
-    this.v0l = v0l | 0;
-    this.v0h = v0h | 0;
-    this.v1l = v1l | 0;
-    this.v1h = v1h | 0;
-    this.v2l = v2l | 0;
-    this.v2h = v2h | 0;
-    this.v3l = v3l | 0;
-    this.v3h = v3h | 0;
-    this.v4l = v4l | 0;
-    this.v4h = v4h | 0;
-    this.v5l = v5l | 0;
-    this.v5h = v5h | 0;
-    this.v6l = v6l | 0;
-    this.v6h = v6h | 0;
-    this.v7l = v7l | 0;
-    this.v7h = v7h | 0;
+  protected get(): number[] {
+    return this.S as unknown as number[];
   }
   _cloneInto(to?: BLAKE1_64B): BLAKE1_64B {
-    (to ||= new (this.constructor as any)() as BLAKE1_64B).set(...this.get());
+    (to ||= new (this.constructor as any)() as BLAKE1_64B).S.set(this.S);
     return this._cloneIntoMeta(to);
   }
   destroy(): void {
     super.destroy();
-    this.set(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    clean(this.S);
   }
+  // BEGIN generated BLAKE1-512 compression
+  // Generated by test/misc/unrolled-blake1.js from the BLAKE submission SIGMA. Do not edit.
+  // Loop form with split-u64 work vector in locals, pure int32 unsigned-compare carries, and
+  // pre-doubled BSIGMA2. Int32 scratch and constants keep JSC off float64 paths.
+  // prettier-ignore
   compress(view: DataView, offset: number, withLength = true): void {
-    for (let i = 0; i < 32; i++, offset += 4) BLAKE512_W[i] = view.getUint32(offset, false);
-    // First half from state. Direct writes: get() would allocate an array +
-    // closure per block (same reasoning as blake2b's compress).
-    // prettier-ignore
-    const { v0l, v0h, v1l, v1h, v2l, v2h, v3l, v3h, v4l, v4h, v5l, v5h, v6l, v6h, v7l, v7h } = this;
-    // prettier-ignore
-    { BBUF[0] = v0l; BBUF[1] = v0h; BBUF[2] = v1l; BBUF[3] = v1h;
-      BBUF[4] = v2l; BBUF[5] = v2h; BBUF[6] = v3l; BBUF[7] = v3h;
-      BBUF[8] = v4l; BBUF[9] = v4h; BBUF[10] = v5l; BBUF[11] = v5h;
-      BBUF[12] = v6l; BBUF[13] = v6h; BBUF[14] = v7l; BBUF[15] = v7h; }
-    BBUF.set(this.constants.subarray(0, 16), 16);
+    const W = B512_W, H = this.S;
+    for (let i = 0; i < 32; i++) W[i] = view.getInt32(offset + 4 * i, false);
+    let v00h = H[0], v00l = H[1];
+    let v01h = H[2], v01l = H[3];
+    let v02h = H[4], v02l = H[5];
+    let v03h = H[6], v03l = H[7];
+    let v04h = H[8], v04l = H[9];
+    let v05h = H[10], v05l = H[11];
+    let v06h = H[12], v06l = H[13];
+    let v07h = H[14], v07l = H[15];
+    const K = this.constants;
+    let v08h = K[0], v08l = K[1];
+    let v09h = K[2], v09l = K[3];
+    let v10h = K[4], v10l = K[5];
+    let v11h = K[6], v11l = K[7];
+    let v12h = K[8], v12l = K[9];
+    let v13h = K[10], v13l = K[11];
+    let v14h = K[12], v14l = K[13];
+    let v15h = K[14], v15l = K[15];
     if (withLength) {
-      // Blake1-64 injects the 64-bit bit counter into `v12` and `v13`; the final all-padding
-      // block passes `withLength = false`, leaving the trailing constant lanes untouched.
       const bits = this.length * 8;
-      const h = u64.fromNumH(bits);
-      const l = u64.fromNumL(bits);
-      BBUF[24] = (BBUF[24] ^ h) >>> 0;
-      BBUF[25] = (BBUF[25] ^ l) >>> 0;
-      BBUF[26] = (BBUF[26] ^ h) >>> 0;
-      BBUF[27] = (BBUF[27] ^ l) >>> 0;
+      const h = (bits / 4294967296) | 0, l = bits | 0;
+      v12h ^= h; v12l ^= l; v13h ^= h; v13l ^= l;
     }
-    for (let i = 0, k = 0; i < 16; i++) {
-      G1b(0, 4, 8, 12, BLAKE512_W, k++);
-      G2b(0, 4, 8, 12, BLAKE512_W, k++);
-      G1b(1, 5, 9, 13, BLAKE512_W, k++);
-      G2b(1, 5, 9, 13, BLAKE512_W, k++);
-      G1b(2, 6, 10, 14, BLAKE512_W, k++);
-      G2b(2, 6, 10, 14, BLAKE512_W, k++);
-      G1b(3, 7, 11, 15, BLAKE512_W, k++);
-      G2b(3, 7, 11, 15, BLAKE512_W, k++);
-
-      G1b(0, 5, 10, 15, BLAKE512_W, k++);
-      G2b(0, 5, 10, 15, BLAKE512_W, k++);
-      G1b(1, 6, 11, 12, BLAKE512_W, k++);
-      G2b(1, 6, 11, 12, BLAKE512_W, k++);
-      G1b(2, 7, 8, 13, BLAKE512_W, k++);
-      G2b(2, 7, 8, 13, BLAKE512_W, k++);
-      G1b(3, 4, 9, 14, BLAKE512_W, k++);
-      G2b(3, 4, 9, 14, BLAKE512_W, k++);
+    let low = 0, th = 0, tl = 0, w = 0;
+    const S2 = BSIGMA2, T = B512_T;
+    for (let j = 0, t = 0; j < 256; j += 16, t += 32) {
+      w = S2[j];
+      tl = (v00l + v04l) | 0; th = +((tl >>> 0) < (v00l >>> 0));
+      low = W[w + 1] ^ T[t + 1]; v00l = (tl + low) | 0; th = (th + +((v00l >>> 0) < (tl >>> 0))) | 0;
+      v00h = (((((v00h + v04h) | 0) + (W[w] ^ T[t])) | 0) + th) | 0;
+      th = v12h ^ v00h; v12h = v12l ^ v00l; v12l = th;
+      tl = (v08l + v12l) | 0; v08h = (((v08h + v12h) | 0) + +((tl >>> 0) < (v08l >>> 0))) | 0; v08l = tl;
+      th = v04h ^ v08h; tl = v04l ^ v08l;
+      v04h = (th >>> 25) | (tl << 7); v04l = (tl >>> 25) | (th << 7);
+      w = S2[j + 1];
+      tl = (v00l + v04l) | 0; th = +((tl >>> 0) < (v00l >>> 0));
+      low = W[w + 1] ^ T[t + 2 + 1]; v00l = (tl + low) | 0; th = (th + +((v00l >>> 0) < (tl >>> 0))) | 0;
+      v00h = (((((v00h + v04h) | 0) + (W[w] ^ T[t + 2])) | 0) + th) | 0;
+      th = v12h ^ v00h; tl = v12l ^ v00l;
+      v12h = (th >>> 16) | (tl << 16); v12l = (tl >>> 16) | (th << 16);
+      tl = (v08l + v12l) | 0; v08h = (((v08h + v12h) | 0) + +((tl >>> 0) < (v08l >>> 0))) | 0; v08l = tl;
+      th = v04h ^ v08h; tl = v04l ^ v08l;
+      v04h = (th >>> 11) | (tl << 21); v04l = (tl >>> 11) | (th << 21);
+      w = S2[j + 2];
+      tl = (v01l + v05l) | 0; th = +((tl >>> 0) < (v01l >>> 0));
+      low = W[w + 1] ^ T[t + 4 + 1]; v01l = (tl + low) | 0; th = (th + +((v01l >>> 0) < (tl >>> 0))) | 0;
+      v01h = (((((v01h + v05h) | 0) + (W[w] ^ T[t + 4])) | 0) + th) | 0;
+      th = v13h ^ v01h; v13h = v13l ^ v01l; v13l = th;
+      tl = (v09l + v13l) | 0; v09h = (((v09h + v13h) | 0) + +((tl >>> 0) < (v09l >>> 0))) | 0; v09l = tl;
+      th = v05h ^ v09h; tl = v05l ^ v09l;
+      v05h = (th >>> 25) | (tl << 7); v05l = (tl >>> 25) | (th << 7);
+      w = S2[j + 3];
+      tl = (v01l + v05l) | 0; th = +((tl >>> 0) < (v01l >>> 0));
+      low = W[w + 1] ^ T[t + 6 + 1]; v01l = (tl + low) | 0; th = (th + +((v01l >>> 0) < (tl >>> 0))) | 0;
+      v01h = (((((v01h + v05h) | 0) + (W[w] ^ T[t + 6])) | 0) + th) | 0;
+      th = v13h ^ v01h; tl = v13l ^ v01l;
+      v13h = (th >>> 16) | (tl << 16); v13l = (tl >>> 16) | (th << 16);
+      tl = (v09l + v13l) | 0; v09h = (((v09h + v13h) | 0) + +((tl >>> 0) < (v09l >>> 0))) | 0; v09l = tl;
+      th = v05h ^ v09h; tl = v05l ^ v09l;
+      v05h = (th >>> 11) | (tl << 21); v05l = (tl >>> 11) | (th << 21);
+      w = S2[j + 4];
+      tl = (v02l + v06l) | 0; th = +((tl >>> 0) < (v02l >>> 0));
+      low = W[w + 1] ^ T[t + 8 + 1]; v02l = (tl + low) | 0; th = (th + +((v02l >>> 0) < (tl >>> 0))) | 0;
+      v02h = (((((v02h + v06h) | 0) + (W[w] ^ T[t + 8])) | 0) + th) | 0;
+      th = v14h ^ v02h; v14h = v14l ^ v02l; v14l = th;
+      tl = (v10l + v14l) | 0; v10h = (((v10h + v14h) | 0) + +((tl >>> 0) < (v10l >>> 0))) | 0; v10l = tl;
+      th = v06h ^ v10h; tl = v06l ^ v10l;
+      v06h = (th >>> 25) | (tl << 7); v06l = (tl >>> 25) | (th << 7);
+      w = S2[j + 5];
+      tl = (v02l + v06l) | 0; th = +((tl >>> 0) < (v02l >>> 0));
+      low = W[w + 1] ^ T[t + 10 + 1]; v02l = (tl + low) | 0; th = (th + +((v02l >>> 0) < (tl >>> 0))) | 0;
+      v02h = (((((v02h + v06h) | 0) + (W[w] ^ T[t + 10])) | 0) + th) | 0;
+      th = v14h ^ v02h; tl = v14l ^ v02l;
+      v14h = (th >>> 16) | (tl << 16); v14l = (tl >>> 16) | (th << 16);
+      tl = (v10l + v14l) | 0; v10h = (((v10h + v14h) | 0) + +((tl >>> 0) < (v10l >>> 0))) | 0; v10l = tl;
+      th = v06h ^ v10h; tl = v06l ^ v10l;
+      v06h = (th >>> 11) | (tl << 21); v06l = (tl >>> 11) | (th << 21);
+      w = S2[j + 6];
+      tl = (v03l + v07l) | 0; th = +((tl >>> 0) < (v03l >>> 0));
+      low = W[w + 1] ^ T[t + 12 + 1]; v03l = (tl + low) | 0; th = (th + +((v03l >>> 0) < (tl >>> 0))) | 0;
+      v03h = (((((v03h + v07h) | 0) + (W[w] ^ T[t + 12])) | 0) + th) | 0;
+      th = v15h ^ v03h; v15h = v15l ^ v03l; v15l = th;
+      tl = (v11l + v15l) | 0; v11h = (((v11h + v15h) | 0) + +((tl >>> 0) < (v11l >>> 0))) | 0; v11l = tl;
+      th = v07h ^ v11h; tl = v07l ^ v11l;
+      v07h = (th >>> 25) | (tl << 7); v07l = (tl >>> 25) | (th << 7);
+      w = S2[j + 7];
+      tl = (v03l + v07l) | 0; th = +((tl >>> 0) < (v03l >>> 0));
+      low = W[w + 1] ^ T[t + 14 + 1]; v03l = (tl + low) | 0; th = (th + +((v03l >>> 0) < (tl >>> 0))) | 0;
+      v03h = (((((v03h + v07h) | 0) + (W[w] ^ T[t + 14])) | 0) + th) | 0;
+      th = v15h ^ v03h; tl = v15l ^ v03l;
+      v15h = (th >>> 16) | (tl << 16); v15l = (tl >>> 16) | (th << 16);
+      tl = (v11l + v15l) | 0; v11h = (((v11h + v15h) | 0) + +((tl >>> 0) < (v11l >>> 0))) | 0; v11l = tl;
+      th = v07h ^ v11h; tl = v07l ^ v11l;
+      v07h = (th >>> 11) | (tl << 21); v07l = (tl >>> 11) | (th << 21);
+      w = S2[j + 8];
+      tl = (v00l + v05l) | 0; th = +((tl >>> 0) < (v00l >>> 0));
+      low = W[w + 1] ^ T[t + 16 + 1]; v00l = (tl + low) | 0; th = (th + +((v00l >>> 0) < (tl >>> 0))) | 0;
+      v00h = (((((v00h + v05h) | 0) + (W[w] ^ T[t + 16])) | 0) + th) | 0;
+      th = v15h ^ v00h; v15h = v15l ^ v00l; v15l = th;
+      tl = (v10l + v15l) | 0; v10h = (((v10h + v15h) | 0) + +((tl >>> 0) < (v10l >>> 0))) | 0; v10l = tl;
+      th = v05h ^ v10h; tl = v05l ^ v10l;
+      v05h = (th >>> 25) | (tl << 7); v05l = (tl >>> 25) | (th << 7);
+      w = S2[j + 9];
+      tl = (v00l + v05l) | 0; th = +((tl >>> 0) < (v00l >>> 0));
+      low = W[w + 1] ^ T[t + 18 + 1]; v00l = (tl + low) | 0; th = (th + +((v00l >>> 0) < (tl >>> 0))) | 0;
+      v00h = (((((v00h + v05h) | 0) + (W[w] ^ T[t + 18])) | 0) + th) | 0;
+      th = v15h ^ v00h; tl = v15l ^ v00l;
+      v15h = (th >>> 16) | (tl << 16); v15l = (tl >>> 16) | (th << 16);
+      tl = (v10l + v15l) | 0; v10h = (((v10h + v15h) | 0) + +((tl >>> 0) < (v10l >>> 0))) | 0; v10l = tl;
+      th = v05h ^ v10h; tl = v05l ^ v10l;
+      v05h = (th >>> 11) | (tl << 21); v05l = (tl >>> 11) | (th << 21);
+      w = S2[j + 10];
+      tl = (v01l + v06l) | 0; th = +((tl >>> 0) < (v01l >>> 0));
+      low = W[w + 1] ^ T[t + 20 + 1]; v01l = (tl + low) | 0; th = (th + +((v01l >>> 0) < (tl >>> 0))) | 0;
+      v01h = (((((v01h + v06h) | 0) + (W[w] ^ T[t + 20])) | 0) + th) | 0;
+      th = v12h ^ v01h; v12h = v12l ^ v01l; v12l = th;
+      tl = (v11l + v12l) | 0; v11h = (((v11h + v12h) | 0) + +((tl >>> 0) < (v11l >>> 0))) | 0; v11l = tl;
+      th = v06h ^ v11h; tl = v06l ^ v11l;
+      v06h = (th >>> 25) | (tl << 7); v06l = (tl >>> 25) | (th << 7);
+      w = S2[j + 11];
+      tl = (v01l + v06l) | 0; th = +((tl >>> 0) < (v01l >>> 0));
+      low = W[w + 1] ^ T[t + 22 + 1]; v01l = (tl + low) | 0; th = (th + +((v01l >>> 0) < (tl >>> 0))) | 0;
+      v01h = (((((v01h + v06h) | 0) + (W[w] ^ T[t + 22])) | 0) + th) | 0;
+      th = v12h ^ v01h; tl = v12l ^ v01l;
+      v12h = (th >>> 16) | (tl << 16); v12l = (tl >>> 16) | (th << 16);
+      tl = (v11l + v12l) | 0; v11h = (((v11h + v12h) | 0) + +((tl >>> 0) < (v11l >>> 0))) | 0; v11l = tl;
+      th = v06h ^ v11h; tl = v06l ^ v11l;
+      v06h = (th >>> 11) | (tl << 21); v06l = (tl >>> 11) | (th << 21);
+      w = S2[j + 12];
+      tl = (v02l + v07l) | 0; th = +((tl >>> 0) < (v02l >>> 0));
+      low = W[w + 1] ^ T[t + 24 + 1]; v02l = (tl + low) | 0; th = (th + +((v02l >>> 0) < (tl >>> 0))) | 0;
+      v02h = (((((v02h + v07h) | 0) + (W[w] ^ T[t + 24])) | 0) + th) | 0;
+      th = v13h ^ v02h; v13h = v13l ^ v02l; v13l = th;
+      tl = (v08l + v13l) | 0; v08h = (((v08h + v13h) | 0) + +((tl >>> 0) < (v08l >>> 0))) | 0; v08l = tl;
+      th = v07h ^ v08h; tl = v07l ^ v08l;
+      v07h = (th >>> 25) | (tl << 7); v07l = (tl >>> 25) | (th << 7);
+      w = S2[j + 13];
+      tl = (v02l + v07l) | 0; th = +((tl >>> 0) < (v02l >>> 0));
+      low = W[w + 1] ^ T[t + 26 + 1]; v02l = (tl + low) | 0; th = (th + +((v02l >>> 0) < (tl >>> 0))) | 0;
+      v02h = (((((v02h + v07h) | 0) + (W[w] ^ T[t + 26])) | 0) + th) | 0;
+      th = v13h ^ v02h; tl = v13l ^ v02l;
+      v13h = (th >>> 16) | (tl << 16); v13l = (tl >>> 16) | (th << 16);
+      tl = (v08l + v13l) | 0; v08h = (((v08h + v13h) | 0) + +((tl >>> 0) < (v08l >>> 0))) | 0; v08l = tl;
+      th = v07h ^ v08h; tl = v07l ^ v08l;
+      v07h = (th >>> 11) | (tl << 21); v07l = (tl >>> 11) | (th << 21);
+      w = S2[j + 14];
+      tl = (v03l + v04l) | 0; th = +((tl >>> 0) < (v03l >>> 0));
+      low = W[w + 1] ^ T[t + 28 + 1]; v03l = (tl + low) | 0; th = (th + +((v03l >>> 0) < (tl >>> 0))) | 0;
+      v03h = (((((v03h + v04h) | 0) + (W[w] ^ T[t + 28])) | 0) + th) | 0;
+      th = v14h ^ v03h; v14h = v14l ^ v03l; v14l = th;
+      tl = (v09l + v14l) | 0; v09h = (((v09h + v14h) | 0) + +((tl >>> 0) < (v09l >>> 0))) | 0; v09l = tl;
+      th = v04h ^ v09h; tl = v04l ^ v09l;
+      v04h = (th >>> 25) | (tl << 7); v04l = (tl >>> 25) | (th << 7);
+      w = S2[j + 15];
+      tl = (v03l + v04l) | 0; th = +((tl >>> 0) < (v03l >>> 0));
+      low = W[w + 1] ^ T[t + 30 + 1]; v03l = (tl + low) | 0; th = (th + +((v03l >>> 0) < (tl >>> 0))) | 0;
+      v03h = (((((v03h + v04h) | 0) + (W[w] ^ T[t + 30])) | 0) + th) | 0;
+      th = v14h ^ v03h; tl = v14l ^ v03l;
+      v14h = (th >>> 16) | (tl << 16); v14l = (tl >>> 16) | (th << 16);
+      tl = (v09l + v14l) | 0; v09h = (((v09h + v14h) | 0) + +((tl >>> 0) < (v09l >>> 0))) | 0; v09l = tl;
+      th = v04h ^ v09h; tl = v04l ^ v09l;
+      v04h = (th >>> 11) | (tl << 21); v04l = (tl >>> 11) | (th << 21);
     }
-    this.v0l ^= BBUF[0] ^ BBUF[16] ^ this.salt[0];
-    this.v0h ^= BBUF[1] ^ BBUF[17] ^ this.salt[1];
-    this.v1l ^= BBUF[2] ^ BBUF[18] ^ this.salt[2];
-    this.v1h ^= BBUF[3] ^ BBUF[19] ^ this.salt[3];
-    this.v2l ^= BBUF[4] ^ BBUF[20] ^ this.salt[4];
-    this.v2h ^= BBUF[5] ^ BBUF[21] ^ this.salt[5];
-    this.v3l ^= BBUF[6] ^ BBUF[22] ^ this.salt[6];
-    this.v3h ^= BBUF[7] ^ BBUF[23] ^ this.salt[7];
-    this.v4l ^= BBUF[8] ^ BBUF[24] ^ this.salt[0];
-    this.v4h ^= BBUF[9] ^ BBUF[25] ^ this.salt[1];
-    this.v5l ^= BBUF[10] ^ BBUF[26] ^ this.salt[2];
-    this.v5h ^= BBUF[11] ^ BBUF[27] ^ this.salt[3];
-    this.v6l ^= BBUF[12] ^ BBUF[28] ^ this.salt[4];
-    this.v6h ^= BBUF[13] ^ BBUF[29] ^ this.salt[5];
-    this.v7l ^= BBUF[14] ^ BBUF[30] ^ this.salt[6];
-    this.v7h ^= BBUF[15] ^ BBUF[31] ^ this.salt[7];
-    clean(BBUF, BLAKE512_W);
+    for (let i = 0; i < 32; i++) W[i] = 0;
+    const s = this.salt;
+    H[0] ^= v00h ^ v08h ^ s[0]; H[1] ^= v00l ^ v08l ^ s[1];
+    H[2] ^= v01h ^ v09h ^ s[2]; H[3] ^= v01l ^ v09l ^ s[3];
+    H[4] ^= v02h ^ v10h ^ s[4]; H[5] ^= v02l ^ v10l ^ s[5];
+    H[6] ^= v03h ^ v11h ^ s[6]; H[7] ^= v03l ^ v11l ^ s[7];
+    H[8] ^= v04h ^ v12h ^ s[0]; H[9] ^= v04l ^ v12l ^ s[1];
+    H[10] ^= v05h ^ v13h ^ s[2]; H[11] ^= v05l ^ v13l ^ s[3];
+    H[12] ^= v06h ^ v14h ^ s[4]; H[13] ^= v06l ^ v14l ^ s[5];
+    H[14] ^= v07h ^ v15h ^ s[6]; H[15] ^= v07l ^ v15l ^ s[7];
   }
+  // END generated BLAKE1-512 compression
 }
 
 /** Internal blake1-224 hash class. */
@@ -613,7 +610,7 @@ export class _BLAKE512 extends BLAKE1_64B {
  * blake224(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const blake224: CHash<_BLAKE224, BlakeOpts> = /* @__PURE__ */ createHasher(
+export const blake224: CHash<_BLAKE224, BlakeOpts> = /* @__PURE__ */ _createHasher(
   (opts) => new _BLAKE224(opts)
 );
 /**
@@ -633,7 +630,7 @@ export const blake224: CHash<_BLAKE224, BlakeOpts> = /* @__PURE__ */ createHashe
  * blake256(new Uint8Array([97, 98, 99]), { salt: new Uint8Array(16) });
  * ```
  */
-export const blake256: CHash<_BLAKE256, BlakeOpts> = /* @__PURE__ */ createHasher(
+export const blake256: CHash<_BLAKE256, BlakeOpts> = /* @__PURE__ */ _createHasher(
   (opts) => new _BLAKE256(opts)
 );
 /**
@@ -648,7 +645,7 @@ export const blake256: CHash<_BLAKE256, BlakeOpts> = /* @__PURE__ */ createHashe
  * blake384(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const blake384: CHash<_BLAKE384, BlakeOpts> = /* @__PURE__ */ createHasher(
+export const blake384: CHash<_BLAKE384, BlakeOpts> = /* @__PURE__ */ _createHasher(
   (opts) => new _BLAKE384(opts)
 );
 /**
@@ -663,6 +660,6 @@ export const blake384: CHash<_BLAKE384, BlakeOpts> = /* @__PURE__ */ createHashe
  * blake512(new Uint8Array([97, 98, 99]));
  * ```
  */
-export const blake512: CHash<_BLAKE512, BlakeOpts> = /* @__PURE__ */ createHasher(
+export const blake512: CHash<_BLAKE512, BlakeOpts> = /* @__PURE__ */ _createHasher(
   (opts) => new _BLAKE512(opts)
 );

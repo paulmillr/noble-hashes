@@ -4,7 +4,13 @@
  */
 import { hmac } from './hmac.ts';
 // prettier-ignore
-import { ahash, anumber, abytes, asyncLoop, checkOpts, _checkOutputLength, clean, createView, kdfInputToBytes, type CHash, type Hash, type KDFInput } from './utils.ts';
+import {
+  ahash, anumber,
+  asyncLoop, checkOpts, _checkOutputLength, clean, createView, kdfInputToBytes,
+  type CHash,
+  type Hash,
+  type KDFInput
+} from './utils.ts';
 
 /**
  * PBKDF2 options:
@@ -21,13 +27,7 @@ export type Pbkdf2Opt = {
   asyncTick?: number;
 };
 // Common validation and per-call state setup for sync/async functions.
-function pbkdf2Init(
-  hash: CHash,
-  _password: KDFInput,
-  _salt: KDFInput,
-  _opts: Pbkdf2Opt,
-  out?: Uint8Array
-) {
+function pbkdf2Init(hash: CHash, _password: KDFInput, _salt: KDFInput, _opts: Pbkdf2Opt) {
   ahash(hash);
   const opts = checkOpts({ dkLen: 32, asyncTick: 10 }, _opts, 'opts', ['c']);
   const { c, dkLen, asyncTick } = opts;
@@ -40,13 +40,13 @@ function pbkdf2Init(
   // RFC 8018 §5.2 step 1 requires rejecting oversize `dkLen`
   // before allocating the destination buffer.
   if (dkLen > (2 ** 32 - 1) * hash.outputLen) throw new RangeError('derived key too long');
-  if (!out) _checkOutputLength(dkLen, 'dkLen');
+  _checkOutputLength(dkLen, 'dkLen');
   const p = kdfInputToBytes(_password, 'password');
   try {
     const s = kdfInputToBytes(_salt, 'salt');
     try {
       // DK = PBKDF2(PRF, Password, Salt, c, dkLen);
-      const DK = out ?? new Uint8Array(dkLen);
+      const DK = new Uint8Array(dkLen);
       const { iHash, oHash, outputLen } = hmac.create(hash, p);
       // Drive keyed hashes directly; the wrapper is only needed to initialize their HMAC midstates.
       const u = new Uint8Array(outputLen);
@@ -126,34 +126,7 @@ export function pbkdf2(
   salt: KDFInput,
   opts: Pbkdf2Opt
 ): Uint8Array<ArrayBuffer> {
-  return pbkdf2Run(pbkdf2Init(hash, password, salt, opts));
-}
-
-/**
- * Runs one PBKDF2 iteration per block into a buffer owned and budgeted by scrypt.
- * @param out - Scrypt's workspace.
- * @param hash - Hash used by HMAC.
- * @param password - Password bytes.
- * @param salt - Salt input.
- * @internal
- */
-export function _pbkdf2Into(
-  out: Uint8Array,
-  hash: CHash,
-  password: Uint8Array,
-  salt: KDFInput
-): void {
-  abytes(out);
-  pbkdf2Run(pbkdf2Init(hash, password, salt, { c: 1, dkLen: out.length }, out));
-}
-
-function pbkdf2Run({
-  c,
-  dkLen,
-  DK,
-  outputLen,
-  eng,
-}: ReturnType<typeof pbkdf2Init>): Uint8Array<ArrayBuffer> {
+  const { c, dkLen, DK, outputLen, eng } = pbkdf2Init(hash, password, salt, opts);
   // DK = T1 + T2 + ⋯ + Tdklen/hlen
   for (let ti = 1, pos = 0; pos < dkLen; ti++, pos += outputLen) {
     // Ti = F(Password, Salt, c, i)

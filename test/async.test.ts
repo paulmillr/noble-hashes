@@ -57,7 +57,9 @@ export function test(
     // (checkTiming asserts `total > ms`), so it scales with the tick size.
     PBKDF2: (ms) =>
       pbkdf2Async(sha256, PWD, SALT, {
-        c: ms >= 100 ? 2 ** 18 : ms >= 50 ? 2 ** 17 : 2 ** 16,
+        // Keep the derivation longer than the requested scheduling window on fast hosts.
+        // The test is about yielding, not a fixed historical throughput target.
+        c: ms >= 100 ? 2 ** 19 : ms >= 50 ? 2 ** 18 : 2 ** 17,
         asyncTick: ms,
       }),
   };
