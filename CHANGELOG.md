@@ -1,5 +1,22 @@
 # Changelog for noble-hashes
 
+## 2.5.0 (2026-12-05)
+
+Massive speed-up of all algorithms: up to 1GiB blake3!
+
+Hot loops are now unrolled. The unrolled code is generated reproducibly, so the source stays auditable. Bundle size changes: sha256 stays the same size, sha512 got 22% smaller, sha3 got 25% larger (+600 bytes) - but still smaller than `js-sha3`.
+
+- sha256: 2.2x on 32B (400 → 185 ns),  1.7x on 1MB (299 → 522 MB/s)
+- sha512: 1.6x (225MB/s)
+- sha3_256: 4.8x (86 → 412 MB/s)
+- blake2b: 4.2x (87 → 368 MB/s)
+- blake2s: 8.6x (76 → 658 MB/s)
+- blake3: 10.1x (111 MB/s → 1.09 GB/s)
+- ripemd160: 3.4x (200 → 681 MiB/s)
+- pbkdf2: 1.7x (147 => 88 ms on c: 2^18)
+- scrypt: 1.2x (656 => 570 ms on 2^19)
+- argon2id: 1.7x (234 => 136 ms on t: 1, m: 128MB)
+
 ## 2.4.0 (2026-08-27)
 
 ### Security and correctness

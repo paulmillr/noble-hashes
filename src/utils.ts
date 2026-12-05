@@ -1016,39 +1016,6 @@ export type CHash<T extends Hash<T> = Hash<any>, Opts = undefined> = {
 export type CHashXOF<T extends HashXOF<T> = HashXOF<any>, Opts = undefined> = CHash<T, Opts>;
 
 /**
- * Checks whether a value is a plain, unsubclassed `Uint8Array` with no shadowed length/buffer
- * metadata. Only invokes intrinsic checks so input-controlled traps cannot run on fast paths.
- * @param a - value to test
- * @returns `true` when `a` can safely enter a direct short-input fast path.
- * @example
- * ```ts
- * import { _isPlainU8 } from '@noble/hashes/utils.js';
- * _isPlainU8(new Uint8Array(4));
- * ```
- * @internal
- */
-export const _isPlainU8: (a: unknown) => a is Uint8Array = /* @__PURE__ */ (() => {
-  const U8_PROTOTYPE = Uint8Array.prototype;
-  const GET_PROTOTYPE = Object.getPrototypeOf;
-  const IS_VIEW = ArrayBuffer.isView;
-  const HAS_OWN = Object.prototype.hasOwnProperty;
-  const GET_TAG = Object.getOwnPropertyDescriptor(
-    GET_PROTOTYPE(U8_PROTOTYPE),
-    Symbol.toStringTag
-  )!.get!;
-  return (a: unknown): a is Uint8Array =>
-    // Proxies fail isView before getPrototypeOf, while subclasses, Buffer, cross-realm views, and
-    // forged metadata fall back to the stateful path and preserve its observable ordering.
-    IS_VIEW(a) &&
-    GET_PROTOTYPE(a) === U8_PROTOTYPE &&
-    GET_TAG.call(a) === 'Uint8Array' &&
-    !HAS_OWN.call(a, 'length') &&
-    !HAS_OWN.call(a, 'buffer') &&
-    !HAS_OWN.call(a, 'byteOffset') &&
-    !HAS_OWN.call(a, 'byteLength');
-})();
-
-/**
  * Wraps a stateful hash with a bounded direct path for ordinary byte arrays.
  * Algorithm-specific padding, scratch leasing, reentry, and cleanup remain inside `direct`.
  * @param stateful - Existing createHasher-compatible fallback.
@@ -1068,9 +1035,27 @@ export function _wrapShortHash<T extends Hash<T>, Opts = undefined>(
   direct: (input: Uint8Array, len: number) => Uint8Array,
   onlyDefaultOpts = false
 ): CHash<T, Opts> {
+  const U8_PROTOTYPE = Uint8Array.prototype;
+  const GET_PROTOTYPE = Object.getPrototypeOf;
+  const IS_VIEW = ArrayBuffer.isView;
+  const HAS_OWN = Object.prototype.hasOwnProperty;
+  const GET_TAG = Object.getOwnPropertyDescriptor(
+    GET_PROTOTYPE(U8_PROTOTYPE),
+    Symbol.toStringTag
+  )!.get!;
   const oneShot: any = (msg: Uint8Array, opts?: Opts) =>
-    // Passing `_isPlainU8` guarantees a genuine plain Uint8Array, so abytes(msg) is not needed.
-    (onlyDefaultOpts && opts !== undefined) || !_isPlainU8(msg) || msg.length > maxLen
+    // These intrinsic checks cannot invoke input-controlled code: Proxies fail isView before
+    // getPrototypeOf, while subclasses, Buffer, cross-realm views, and forged metadata stay on the
+    // stateful path. Passing all checks guarantees a plain Uint8Array, so abytes(msg) is skipped.
+    (onlyDefaultOpts && opts !== undefined) ||
+    !IS_VIEW(msg) ||
+    GET_PROTOTYPE(msg) !== U8_PROTOTYPE ||
+    GET_TAG.call(msg) !== 'Uint8Array' ||
+    HAS_OWN.call(msg, 'length') ||
+    HAS_OWN.call(msg, 'buffer') ||
+    HAS_OWN.call(msg, 'byteOffset') ||
+    HAS_OWN.call(msg, 'byteLength') ||
+    msg.length > maxLen
       ? (stateful as any)(msg, opts)
       : direct(msg, msg.length);
   return Object.freeze(Object.assign(oneShot, stateful)) as CHash<T, Opts>;

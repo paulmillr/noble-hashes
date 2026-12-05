@@ -181,7 +181,7 @@ function round(R, src, dst, iota) {
         const cVar = `c${2 * x + parity}`;
         const op = y === 0 ? '=' : '^=';
         const iotaTerm =
-          y === 0 && x === 0 ? ` ^ ${parity === 0 ? 'SHA3_IOTA_E' : 'SHA3_IOTA_O'}[${iota}]` : '';
+          y === 0 && x === 0 ? ` ^ SHA3_IOTA[${parity === 0 ? iota : `${iota} + 24`}]` : '';
         out.push(`v = ${chi}${iotaTerm}; ${dst}[${dw}] = v; ${cVar} ${op} v;`);
       }
     }
@@ -237,17 +237,19 @@ function generate() {
     '// in int32 and then keep deoptimizing on words with bit 31 set. XOR results are identical.',
     '// FIPS 202 Algorithm 5 rc() directly in bit-interleaved form: bit 2^j - 1 is bit 0 of the',
     '// even word for j = 0, and bit 2^(j-1) - 1 of the odd word for j = 1..6.',
-    'const SHA3_IOTA_E = /* @__PURE__ */ new Int32Array(24);',
-    'const SHA3_IOTA_O = /* @__PURE__ */ new Int32Array(24);',
-    'for (let round = 0, R = 1; round < 24; round++) {',
-    '  for (let j = 0; j < 7; j++) {',
-    '    R = ((R << 1) ^ ((R >> 7) * 0x71)) & 0xff;',
-    '    if (R & 2) {',
-    '      if (j === 0) SHA3_IOTA_E[round] ^= 1;',
-    '      else SHA3_IOTA_O[round] ^= 1 << ((1 << (j - 1)) - 1);',
+    'const SHA3_IOTA = /* @__PURE__ */ (() => {',
+    '  const t = new Int32Array(48);',
+    '  for (let round = 0, R = 1; round < 24; round++) {',
+    '    for (let j = 0; j < 7; j++) {',
+    '      R = ((R << 1) ^ ((R >> 7) * 0x71)) & 0xff;',
+    '      if (R & 2) {',
+    '        if (j === 0) t[round] ^= 1;',
+    '        else t[round + 24] ^= 1 << ((1 << (j - 1)) - 1);',
+    '      }',
     '    }',
     '  }',
-    '}',
+    '  return t;',
+    '})();',
     '// Rounds alternate between the caller state and this buffer. The permutation never runs',
     '// caller code, so sharing it is reentrancy-safe; callers zero it before returning.',
     'const SHA3_SCRATCH = /* @__PURE__ */ new Int32Array(50);',

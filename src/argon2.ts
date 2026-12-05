@@ -41,7 +41,7 @@ const abytesOrZero = (buf?: KDFInput, errorTitle = ''): Uint8Array<ArrayBuffer> 
 // Each block is 256 i32 = 128 interleaved low/high halves = RFC's 8x8 matrix of 16-byte registers.
 // Only live inside a single synchronous `block()` call; wiped in `finally` and before any callback
 // or `nextTick()` yield so concurrent async runs and aborted tasks never share or leak state.
-const A2_BUF = new Int32Array(768);
+const A2_BUF = /* @__PURE__ */ new Int32Array(768);
 
 // Permutation P from RFC 9106 §3.6 over 8 16-byte registers (16 u64 words, each a pair of
 // adjacent low/high i32s). The whole state is loaded into 32 i32 locals up front and stored
@@ -358,9 +358,9 @@ export type ArgonOpts = {
 };
 
 // Exclusive `2^32` sentinel used by `isU32(...)`, not the inclusive maximum u32 value.
-const maxUint32 = Math.pow(2, 32);
-const ARGON2_DEFAULT_MEMORY = 1024 ** 2; // KiB: 1 GiB
-const ARGON2_DEFAULT_MAXMEM = ARGON2_DEFAULT_MEMORY * 1024;
+const maxUint32 = 0x100000000;
+const ARGON2_DEFAULT_MEMORY = 0x100000; // 1024 ** 2 KiB (1 GiB)
+const ARGON2_DEFAULT_MAXMEM = 0x40000000; // 1024 ** 3 B (1 GiB)
 // Validate safe JS integers in `[0, 2^32 - 1]`.
 function isU32(num: number) {
   return Number.isSafeInteger(num) && num >= 0 && num < maxUint32;
