@@ -40,7 +40,7 @@ const B3_Flags = {
 
 // Default BLAKE3 IV, cloned from the shared BLAKE2s / SHA-256 IV basis.
 const B3_IV = /* @__PURE__ */ SHA256_IV.slice();
-const B3_IV32 = /* @__PURE__ */ new Int32Array(B3_IV.buffer);
+const B3_IV32 = /* @__PURE__ */ new Int32Array(B3_IV);
 const B3_KEYS = ['dkLen', 'key', 'context'];
 // byteSwap32 swaps element-wise, so it is equally correct on Int32Array views.
 const swapWordsIfBE = swap32IfBE as unknown as (u: Int32Array) => void;

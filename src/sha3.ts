@@ -20,17 +20,19 @@ import { _createHasher, _createXOFHasher, _wrapShortHash, abool, abytes, aexists
 // in int32 and then keep deoptimizing on words with bit 31 set. XOR results are identical.
 // FIPS 202 Algorithm 5 rc() directly in bit-interleaved form: bit 2^j - 1 is bit 0 of the
 // even word for j = 0, and bit 2^(j-1) - 1 of the odd word for j = 1..6.
-const SHA3_IOTA_E = /* @__PURE__ */ new Int32Array(24);
-const SHA3_IOTA_O = /* @__PURE__ */ new Int32Array(24);
-for (let round = 0, R = 1; round < 24; round++) {
-  for (let j = 0; j < 7; j++) {
-    R = ((R << 1) ^ ((R >> 7) * 0x71)) & 0xff;
-    if (R & 2) {
-      if (j === 0) SHA3_IOTA_E[round] ^= 1;
-      else SHA3_IOTA_O[round] ^= 1 << ((1 << (j - 1)) - 1);
+const SHA3_IOTA = /* @__PURE__ */ (() => {
+  const t = new Int32Array(48);
+  for (let round = 0, R = 1; round < 24; round++) {
+    for (let j = 0; j < 7; j++) {
+      R = ((R << 1) ^ ((R >> 7) * 0x71)) & 0xff;
+      if (R & 2) {
+        if (j === 0) t[round] ^= 1;
+        else t[round + 24] ^= 1 << ((1 << (j - 1)) - 1);
+      }
     }
   }
-}
+  return t;
+})();
 // Rounds alternate between the caller state and this buffer. The permutation never runs
 // caller code, so sharing it is reentrancy-safe; callers zero it before returning.
 const SHA3_SCRATCH = /* @__PURE__ */ new Int32Array(50);
@@ -83,7 +85,7 @@ function keccakP1600BI(s: Int32Array, rounds: number): void {
       e2 = rotl(a[25] ^ d5, 22);
       e3 = rotl(a[37] ^ d7, 11);
       e4 = rotl(a[48] ^ d8, 7);
-      v = e0 ^ (e1 & e2) ^ SHA3_IOTA_E[round]; b[0] = v; c0 = v;
+      v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round]; b[0] = v; c0 = v;
       v = e1 ^ (~e2 & e3); b[2] = v; c2 = v;
       v = ~e2 ^ (e3 | e4); b[4] = v; c4 = v;
       v = e3 ^ (e4 & e0); b[6] = v; c6 = v;
@@ -134,7 +136,7 @@ function keccakP1600BI(s: Int32Array, rounds: number): void {
       e2 = rotl(a[24] ^ d4, 21);
       e3 = rotl(a[36] ^ d6, 10);
       e4 = rotl(a[49] ^ d9, 7);
-      v = e0 ^ (e1 & e2) ^ SHA3_IOTA_O[round]; b[1] = v; c1 = v;
+      v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round + 24]; b[1] = v; c1 = v;
       v = e1 ^ (~e2 & e3); b[3] = v; c3 = v;
       v = ~e2 ^ (e3 | e4); b[5] = v; c5 = v;
       v = e3 ^ (e4 & e0); b[7] = v; c7 = v;
@@ -200,7 +202,7 @@ function keccakP1600BI(s: Int32Array, rounds: number): void {
       e2 = rotl(a[25] ^ d5, 22);
       e3 = rotl(a[37] ^ d7, 11);
       e4 = rotl(a[48] ^ d8, 7);
-      v = e0 ^ (e1 & e2) ^ SHA3_IOTA_E[round]; b[0] = v; c0 = v;
+      v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round]; b[0] = v; c0 = v;
       v = e1 ^ (~e2 & e3); b[2] = v; c2 = v;
       v = ~e2 ^ (e3 | e4); b[4] = v; c4 = v;
       v = e3 ^ (e4 & e0); b[6] = v; c6 = v;
@@ -251,7 +253,7 @@ function keccakP1600BI(s: Int32Array, rounds: number): void {
       e2 = rotl(a[24] ^ d4, 21);
       e3 = rotl(a[36] ^ d6, 10);
       e4 = rotl(a[49] ^ d9, 7);
-      v = e0 ^ (e1 & e2) ^ SHA3_IOTA_O[round]; b[1] = v; c1 = v;
+      v = e0 ^ (e1 & e2) ^ SHA3_IOTA[round + 24]; b[1] = v; c1 = v;
       v = e1 ^ (~e2 & e3); b[3] = v; c3 = v;
       v = ~e2 ^ (e3 | e4); b[5] = v; c5 = v;
       v = e3 ^ (e4 & e0); b[7] = v; c7 = v;
@@ -399,7 +401,7 @@ function absorbBlocksBI(
   wipeScratch();
 }
 
-// Same words as `u`, viewed as Int32Array for keccakP1600 (see the note above SHA3_IOTA_E).
+// Same words as `u`, viewed as Int32Array for keccakP1600 (see the note above SHA3_IOTA).
 const i32 = (u: Uint32Array): Int32Array => new Int32Array(u.buffer, u.byteOffset, u.length);
 const checkRounds = (rounds: number): void => {
   anumber(rounds, 'rounds');

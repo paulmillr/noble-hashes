@@ -9,7 +9,7 @@
  *   ({@link https://keccak.team/files/CSF-0.1.pdf | pdf})
  * @module
  */
-import { Keccak, keccakP, type ShakeOpts } from './sha3.ts';
+import { Keccak, type ShakeOpts } from './sha3.ts';
 import {
   abytes,
   aexists,
@@ -22,14 +22,12 @@ import {
   copyBytes,
   _createXOFHasher,
   _hashOnce,
-  _isPlainU8,
   randomBytes,
   type Hash,
   type HashXOF,
   type KDFInput,
   kdfInputToBytes,
   type PRG,
-  swap32IfBE,
   u32,
 } from './utils.ts';
 
@@ -269,94 +267,11 @@ export class _KMAC extends Keccak implements HashXOF<_KMAC> {
   }
 }
 
-function kmacOneShotCore(
-  prefix: Uint32Array,
-  blockLen: number,
-  outputLen: number,
-  rightEnc: Uint8Array,
-  key: Uint8Array,
-  klen: number,
-  message: Uint8Array,
-  mlen: number,
-  state: Uint8Array,
-  state32: Uint32Array
-): Uint8Array<ArrayBuffer> {
-  state32.set(prefix);
-  // bytepad(encode_string(K), blockLen): left_encode(blockLen) || left_encode(klen * 8) || K
-  state[0] ^= 1;
-  state[1] ^= blockLen;
-  let p: number;
-  if (klen < 32) {
-    state[2] ^= 1;
-    state[3] ^= klen << 3;
-    p = 4;
-  } else {
-    state[2] ^= 2;
-    state[3] ^= klen >>> 5;
-    state[4] ^= (klen << 3) & 0xff;
-    p = 5;
-  }
-  for (let i = 0; i < klen; i++) state[p + i] ^= key[i];
-  swap32IfBE(state32);
-  keccakP(state32, 24);
-  swap32IfBE(state32);
-  for (let i = 0; i < mlen; i++) state[i] ^= message[i];
-  const rlen = rightEnc.length;
-  for (let i = 0; i < rlen; i++) state[mlen + i] ^= rightEnc[i];
-  state[mlen + rlen] ^= 0x04;
-  state[blockLen - 1] ^= 0x80;
-  swap32IfBE(state32);
-  keccakP(state32, 24);
-  swap32IfBE(state32);
-  const out = new Uint8Array(outputLen);
-  for (let i = 0; i < outputLen; i++) out[i] = state[i];
-  return out as Uint8Array<ArrayBuffer>;
-}
-
 function genKmac(blockLen: number, outputLen: number, xof = false): IKMAC {
-  // Fixed-option one-shot calls whose key and message each fit in one rate block skip stateful
-  // _KMAC / encode_string allocations and run directly on a shared 200-byte sponge buffer.
-  const rightEnc = rightEncode(xof ? 0 : bitLen(outputLen));
-  const maxKey = blockLen - 5;
-  const maxMsg = blockLen - 1 - rightEnc.length;
-  const sharedState = new Uint8Array(200);
-  const sharedState32 = u32(sharedState);
-  let busy = false;
   // One-shot XOF wrappers still finalize via `.digest()` because `_KMAC`
   // already bakes the requested output length into the state.
-  const kmac = (
-    key: Uint8Array,
-    message: Uint8Array,
-    opts?: cShakeOpts
-  ): Uint8Array<ArrayBuffer> => {
-    const prefix = opts === undefined ? KMAC_PREFIX[blockLen] : undefined;
-    if (prefix !== undefined && _isPlainU8(key) && _isPlainU8(message)) {
-      // Read each length once: the core must use the same values that were bounds-checked here.
-      const klen = key.length;
-      const mlen = message.length;
-      if (klen <= maxKey && mlen <= maxMsg) return oneShot(prefix, key, klen, message, mlen);
-    }
-    return _hashOnce(kmac.create(key, opts), message);
-  };
-  const oneShot = (
-    prefix: Uint32Array,
-    key: Uint8Array,
-    klen: number,
-    message: Uint8Array,
-    mlen: number
-  ): Uint8Array<ArrayBuffer> => {
-    const state = busy ? new Uint8Array(200) : sharedState;
-    const shared = state === sharedState;
-    const state32 = shared ? sharedState32 : u32(state);
-    if (shared) busy = true;
-    try {
-      // prettier-ignore
-      return kmacOneShotCore(prefix, blockLen, outputLen, rightEnc, key, klen, message, mlen, state, state32);
-    } finally {
-      for (let i = 0; i < 50; i++) state32[i] = 0;
-      if (shared) busy = false;
-    }
-  };
+  const kmac = (key: Uint8Array, message: Uint8Array, opts?: cShakeOpts): Uint8Array<ArrayBuffer> =>
+    _hashOnce(kmac.create(key, opts), message);
   kmac.create = (key: Uint8Array, opts: cShakeOpts = {}) =>
     new _KMAC(blockLen, chooseLen(opts, outputLen), xof, key, opts);
   // Same metadata + freeze as `createHasher()` wrappers, so duck-typed
