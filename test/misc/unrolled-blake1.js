@@ -1,0 +1,253 @@
+/** Generates the loop-form BLAKE1-512 and BLAKE1-256 compressions. */
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+
+const B_START = '// BEGIN generated BLAKE1-512 compression';
+const B_END = '// END generated BLAKE1-512 compression';
+const S_START = '// BEGIN generated BLAKE1-256 compression';
+const S_END = '// END generated BLAKE1-256 compression';
+
+// BLAKE submission, section 2.1: ten distinct permutations; later rounds repeat modulo ten.
+const OFFICIAL_SIGMA = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+  [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+  [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+  [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+  [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+  [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+  [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+  [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+  [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+  [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+];
+const EXPECTED_FLAT = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11,
+  7, 5, 3, 11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4, 7, 9, 3, 1, 13, 12, 11, 14, 2, 6,
+  5, 10, 4, 0, 15, 8, 9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13, 2, 12, 6, 10, 0, 11, 8,
+  3, 4, 13, 7, 5, 15, 14, 1, 9, 12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11, 13, 11, 7, 14,
+  12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10, 6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5, 10,
+  2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0,
+];
+const C32 = [
+  0x243f6a88, 0x85a308d3, 0x13198a2e, 0x03707344, 0xa4093822, 0x299f31d0, 0x082efa98, 0xec4e6c89,
+  0x452821e6, 0x38d01377, 0xbe5466cf, 0x34e90c6c, 0xc0ac29b7, 0xc97c50dd, 0x3f84d5b5, 0xb5470917,
+];
+const EXPECTED_C32 = [
+  608135816, 2242054355, 320440878, 57701188, 2752067618, 698298832, 137296536, 3964562569,
+  1160258022, 953160567, 3193202383, 887688300, 3232508343, 3380367581, 1065670069, 3041331479,
+];
+const G = [
+  [0, 4, 8, 12],
+  [1, 5, 9, 13],
+  [2, 6, 10, 14],
+  [3, 7, 11, 15],
+  [0, 5, 10, 15],
+  [1, 6, 11, 12],
+  [2, 7, 8, 13],
+  [3, 4, 9, 14],
+];
+
+function schedules(rounds) {
+  assert.deepEqual(OFFICIAL_SIGMA.flat(), EXPECTED_FLAT);
+  assert.deepEqual(
+    C32.map((x) => x >>> 0),
+    EXPECTED_C32
+  );
+  for (const row of OFFICIAL_SIGMA)
+    assert.deepEqual(
+      [...row].sort((a, b) => a - b),
+      OFFICIAL_SIGMA[0]
+    );
+  return Array.from({ length: rounds }, (_, i) => OFFICIAL_SIGMA[i % 10]);
+}
+
+const n2 = (n) => String(n).padStart(2, '0');
+// One 64-bit half-G on split [high, low] locals using pure int32 unsigned-compare carries.
+// Keeps V8 and JSC off float64 conversions/divisions while indexing words via pre-doubled BSIGMA2.
+function half64([a, b, c, d], p, second) {
+  const [A, B, C, D] = [a, b, c, d].map((i) => `v${n2(i)}`);
+  const r = second ? 11 : 25;
+  const jp = p ? `j + ${p}` : 'j';
+  const tOff = p ? `t + ${2 * p}` : 't';
+  return [
+    `      w = S2[${jp}];`,
+    `      tl = (${A}l + ${B}l) | 0; th = +((tl >>> 0) < (${A}l >>> 0));`,
+    `      low = W[w + 1] ^ T[${tOff} + 1]; ${A}l = (tl + low) | 0; th = (th + +((${A}l >>> 0) < (tl >>> 0))) | 0;`,
+    `      ${A}h = (((((${A}h + ${B}h) | 0) + (W[w] ^ T[${tOff}])) | 0) + th) | 0;`,
+    second
+      ? `      th = ${D}h ^ ${A}h; tl = ${D}l ^ ${A}l;\n      ${D}h = (th >>> 16) | (tl << 16); ${D}l = (tl >>> 16) | (th << 16);`
+      : `      th = ${D}h ^ ${A}h; ${D}h = ${D}l ^ ${A}l; ${D}l = th;`,
+    `      tl = (${C}l + ${D}l) | 0; ${C}h = (((${C}h + ${D}h) | 0) + +((tl >>> 0) < (${C}l >>> 0))) | 0; ${C}l = tl;`,
+    `      th = ${B}h ^ ${C}h; tl = ${B}l ^ ${C}l;`,
+    `      ${B}h = (th >>> ${r}) | (tl << ${32 - r}); ${B}l = (tl >>> ${r}) | (th << ${32 - r});`,
+  ];
+}
+// Loop form: the 32 split work words stay in locals and one serial-G round body runs sixteen
+// times. Message words come from pre-doubled BSIGMA2 and companion constants from B512_T.
+function bRound() {
+  const out = [];
+  for (let i = 0; i < G.length; i++)
+    for (const second of [false, true]) out.push(...half64(G[i], 2 * i + (second ? 1 : 0), second));
+  return out.join('\n');
+}
+export function generateB() {
+  schedules(16);
+  const st = Array.from(
+    { length: 8 },
+    (_, i) => `    let v${n2(i)}h = H[${2 * i}], v${n2(i)}l = H[${2 * i + 1}];`
+  );
+  const cs = Array.from(
+    { length: 8 },
+    (_, i) => `    let v${n2(i + 8)}h = K[${2 * i}], v${n2(i + 8)}l = K[${2 * i + 1}];`
+  );
+  const out = Array.from(
+    { length: 8 },
+    (_, i) =>
+      `    H[${2 * i}] ^= v${n2(i)}h ^ v${n2(i + 8)}h ^ s[${(2 * i) % 8}]; H[${2 * i + 1}] ^= v${n2(i)}l ^ v${n2(i + 8)}l ^ s[${(2 * i + 1) % 8}];`
+  );
+  return `${B_START}
+  // Generated by test/misc/unrolled-blake1.js from the BLAKE submission SIGMA. Do not edit.
+  // Loop form with split-u64 work vector in locals, pure int32 unsigned-compare carries, and
+  // pre-doubled BSIGMA2. Int32 scratch and constants keep JSC off float64 paths.
+  // prettier-ignore
+  compress(view: DataView, offset: number, withLength = true): void {
+    const W = B512_W, H = this.S;
+    for (let i = 0; i < 32; i++) W[i] = view.getInt32(offset + 4 * i, false);
+${st.join('\n')}
+    const K = this.constants;
+${cs.join('\n')}
+    if (withLength) {
+      const bits = this.length * 8;
+      const h = (bits / 4294967296) | 0, l = bits | 0;
+      v12h ^= h; v12l ^= l; v13h ^= h; v13l ^= l;
+    }
+    let low = 0, th = 0, tl = 0, w = 0;
+    const S2 = BSIGMA2, T = B512_T;
+    for (let j = 0, t = 0; j < 256; j += 16, t += 32) {
+${bRound()}
+    }
+    for (let i = 0; i < 32; i++) W[i] = 0;
+    const s = this.salt;
+${out.join('\n')}
+  }
+  ${B_END}`;
+}
+
+const vn = (n) => `v${String(n).padStart(2, '0')}`;
+function half([a, b, c, d], x, second) {
+  const A = vn(a),
+    B = vn(b),
+    C = vn(c),
+    D = vn(d),
+    rd = second ? 8 : 16,
+    rb = second ? 7 : 12;
+  return [
+    `      ${A} = (((${A} + ${x}) | 0) + ${B}) | 0;`,
+    `      ${D} ^= ${A}; ${D} = (${D} >>> ${rd}) | (${D} << ${32 - rd});`,
+    `      ${C} = (${C} + ${D}) | 0;`,
+    `      ${B} ^= ${C}; ${B} = (${B} >>> ${rb}) | (${B} << ${32 - rb});`,
+  ];
+}
+// Stage four independent G chains per step with binary `| 0` additions and separate `^=` before
+// shifts. Message words come from flat BSIGMA and companion constants from B256_T.
+function sRound() {
+  const x = (k) => `(W[S[${k ? `j + ${k}` : 'j'}]] ^ T[${k ? `j + ${k}` : 'j'}])`;
+  const out = [];
+  for (let grp = 0; grp < 2; grp++) {
+    const gs = G.slice(grp * 4, grp * 4 + 4);
+    for (let sec = 0; sec < 2; sec++) {
+      const base = grp * 8;
+      for (let step = 0; step < 4; step++) {
+        for (let lane = 0; lane < 4; lane++) {
+          out.push(half(gs[lane], x(base + 2 * lane + sec), Boolean(sec))[step]);
+        }
+      }
+    }
+  }
+  return out.join('\n');
+}
+// Reference values for --check: what B256_T must contain and what BSIGMA must schedule.
+export function companions() {
+  return schedules(14).flatMap((sigma) => sigma.map((_, k) => C32[sigma[k ^ 1]] | 0));
+}
+export function generateS() {
+  schedules(14);
+  return `${S_START}
+  // Generated by test/misc/unrolled-blake1.js from the BLAKE submission SIGMA. Do not edit.
+  // Staged 4-chain loop form with binary \`| 0\` additions and Int32Array state/scratch/constants
+  // keeps V8 and JSC in int32 arithmetic without bloating bundle size.
+  // prettier-ignore
+  compress(view: DataView, offset: number, withLength = true): void {
+    const W = B256_W, H = this.S;
+    for (let i = 0; i < 16; i++) W[i] = view.getInt32(offset + 4 * i, false);
+    let v00 = H[0], v01 = H[1], v02 = H[2], v03 = H[3];
+    let v04 = H[4], v05 = H[5], v06 = H[6], v07 = H[7];
+    const K = this.constants;
+    let v08 = K[0], v09 = K[1], v10 = K[2], v11 = K[3];
+    const bits = withLength ? this.length * 8 : 0;
+    let v12 = K[4] ^ (bits | 0), v13 = K[5] ^ (bits | 0);
+    let v14 = K[6] ^ ((bits / 4294967296) | 0), v15 = K[7] ^ ((bits / 4294967296) | 0);
+    const S = BSIGMA, T = B256_T;
+    for (let j = 0; j < 224; j += 16) {
+${sRound()}
+    }
+    for (let i = 0; i < 16; i++) W[i] = 0;
+    const s = this.salt;
+    H[0] ^= v00 ^ v08 ^ s[0]; H[1] ^= v01 ^ v09 ^ s[1];
+    H[2] ^= v02 ^ v10 ^ s[2]; H[3] ^= v03 ^ v11 ^ s[3];
+    H[4] ^= v04 ^ v12 ^ s[0]; H[5] ^= v05 ^ v13 ^ s[1];
+    H[6] ^= v06 ^ v14 ^ s[2]; H[7] ^= v07 ^ v15 ^ s[3];
+  }
+  ${S_END}`;
+}
+
+function replaceRegion(source, startMarker, endMarker, generated) {
+  const start = source.indexOf(startMarker),
+    end = source.indexOf(endMarker, start);
+  assert.notEqual(start, -1, `missing ${startMarker}`);
+  assert.notEqual(end, -1, `missing ${endMarker}`);
+  return source.slice(0, start) + generated + source.slice(end + endMarker.length);
+}
+function checkRegion(source, startMarker, endMarker, generated) {
+  const start = source.indexOf(startMarker),
+    end = source.indexOf(endMarker, start);
+  assert.notEqual(start, -1, `missing ${startMarker}`);
+  assert.notEqual(end, -1, `missing ${endMarker}`);
+  assert.equal(source.slice(start, end + endMarker.length), generated);
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const b = generateB(),
+    s = generateS();
+  const target = new URL('../../src/blake1.ts', import.meta.url);
+  if (process.argv[2] === '--check') {
+    const source = readFileSync(target, 'utf8');
+    checkRegion(source, B_START, B_END, b);
+    checkRegion(source, S_START, S_END, s);
+    // Both loops read BSIGMA / BSIGMA2 and B256_T / B512_T at runtime, so check the tables too.
+    const { BSIGMA } = await import('../../src/_blake.ts');
+    assert.deepEqual([...BSIGMA.subarray(0, 224)], schedules(14).flat());
+    assert.deepEqual([...BSIGMA.subarray(0, 256)], schedules(16).flat());
+    const rule512 = 't[2 * k + 1] = B64C[2 * BSIGMA[k ^ 1] + 1];';
+    assert.ok(source.includes(rule512), 'missing B512_T derivation');
+    // B256_T is derived at import with this rule; it must match the reference companion pairing.
+    const rule = 'for (let k = 0; k < 224; k++) t[k] = B32C[BSIGMA[k ^ 1]];';
+    assert.ok(source.includes(rule), 'missing B256_T derivation');
+    const flat = schedules(14).flat();
+    assert.deepEqual(
+      flat.map((_, k) => C32[flat[k ^ 1]] | 0),
+      companions()
+    );
+    console.log('src/blake1.ts compressions, BSIGMA, B256_T and B512_T match generator');
+  } else if (process.argv[2] === '--write') {
+    let source = readFileSync(target, 'utf8');
+    source = replaceRegion(source, B_START, B_END, b);
+    source = replaceRegion(source, S_START, S_END, s);
+    writeFileSync(target, source);
+    console.log('updated src/blake1.ts compressions');
+  } else if (process.argv.length === 2) console.log(b + '\n\n' + s);
+  else {
+    console.error('Usage: node test/misc/unrolled-blake1.js [--check|--write]');
+    process.exitCode = 1;
+  }
+}

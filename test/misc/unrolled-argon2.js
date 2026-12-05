@@ -1,262 +1,162 @@
-// // u32 * u32 = u64
-// function mul(a, b) {
-//   const aL = a & 0xffff;
-//   const aH = a >>> 16;
-//   const bL = b & 0xffff;
-//   const bH = b >>> 16;
-//   const ll = Math.imul(aL, bL);
-//   const hl = Math.imul(aH, bL);
-//   const lh = Math.imul(aL, bH);
-//   const hh = Math.imul(aH, bH);
-//   const carry = (ll >>> 16) + (hl & 0xffff) + lh;
-//   const high = (hh + (hl >>> 16) + (carry >>> 16)) | 0;
-//   const low = (carry << 16) | (ll & 0xffff);
-//   return { h: high, l: low };
-// }
+/** Generates the symmetric-transpose loop-form Argon2 permutation in src/argon2.ts. */
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 
-// function mul2(a, b) {
-//   // 2 * a * b (via shifts)
-//   const { h, l } = mul(a, b);
-//   return { h: ((h << 1) | (l >>> 31)) & 0xffff_ffff, l: (l << 1) & 0xffff_ffff };
-// }
+const START = '// BEGIN generated Argon2 permutation';
+const END = '// END generated Argon2 permutation';
 
-// // A + B + (2 * u32(A) * u32(B))
-// function blamka(Ah, Al, Bh, Bl) {
-//   const { h: Ch, l: Cl } = mul2(Al, Bl);
-//   // A + B + (2 * A * B)
-//   const Rll = add3L(Al, Bl, Cl);
-//   return { h: add3H(Rll, Ah, Bh, Ch), l: Rll | 0 };
-// }
+// RFC 9106 Figure 18 runs the column G's G(0,4,8,12)..G(3,7,11,15), then the diagonal G's
+// G(0,5,10,15)..G(3,4,9,14). We emit only the column half, as four interleaved chains over fixed
+// locals, and run it twice: between the halves, rows 1..3 of the 4x4 word matrix rotate left by
+// 1..3 slots (plain local moves), so the same code computes the diagonal G's.
+const chains = [
+  [0, 4, 8, 12],
+  [1, 5, 9, 13],
+  [2, 6, 10, 14],
+  [3, 7, 11, 15],
+];
+// [target, operand, rotated, rotation]
+const steps = [
+  [0, 1, 3, 32],
+  [2, 3, 1, 24],
+  [0, 1, 3, 16],
+  [2, 3, 1, 63],
+];
 
-// // Temporary block buffer
-// const A2_BUF = new Uint32Array(256); // 1024
+const n = (i) => `${i}`.padStart(2, '0');
+const V = (i, half) => `V${n(i)}${half}`;
+const names = 'ABCD';
+const IND = '    ';
+const INV31 = '4.6566128730773926e-10'; // 2^-31, exact in IEEE-754 float64
+const INV32 = '2.3283064365386963e-10'; // 2^-32, exact in IEEE-754 float64
 
-// function G(a, b, c, d) {
-//   let Al = A2_BUF[2*a], Ah = A2_BUF[2*a + 1]; // prettier-ignore
-//   let Bl = A2_BUF[2*b], Bh = A2_BUF[2*b + 1]; // prettier-ignore
-//   let Cl = A2_BUF[2*c], Ch = A2_BUF[2*c + 1]; // prettier-ignore
-//   let Dl = A2_BUF[2*d], Dh = A2_BUF[2*d + 1]; // prettier-ignore
-
-//   ({ h: Ah, l: Al } = blamka(Ah, Al, Bh, Bl));
-//   ({ Dh, Dl } = { Dh: Dh ^ Ah, Dl: Dl ^ Al });
-//   ({ Dh, Dl } = { Dh: rotr32H(Dh, Dl), Dl: rotr32L(Dh, Dl) });
-
-//   ({ h: Ch, l: Cl } = blamka(Ch, Cl, Dh, Dl));
-//   ({ Bh, Bl } = { Bh: Bh ^ Ch, Bl: Bl ^ Cl });
-//   ({ Bh, Bl } = { Bh: rotrSH(Bh, Bl, 24), Bl: rotrSL(Bh, Bl, 24) });
-
-//   ({ h: Ah, l: Al } = blamka(Ah, Al, Bh, Bl));
-//   ({ Dh, Dl } = { Dh: Dh ^ Ah, Dl: Dl ^ Al });
-//   ({ Dh, Dl } = { Dh: rotrSH(Dh, Dl, 16), Dl: rotrSL(Dh, Dl, 16) });
-
-//   ({ h: Ch, l: Cl } = blamka(Ch, Cl, Dh, Dl));
-//   ({ Bh, Bl } = { Bh: Bh ^ Ch, Bl: Bl ^ Cl });
-//   ({ Bh, Bl } = { Bh: rotrBH(Bh, Bl, 63), Bl: rotrBL(Bh, Bl, 63) });
-
-//   (A2_BUF[2 * a] = Al), (A2_BUF[2 * a + 1] = Ah);
-//   (A2_BUF[2 * b] = Bl), (A2_BUF[2 * b + 1] = Bh);
-//   (A2_BUF[2 * c] = Cl), (A2_BUF[2 * c + 1] = Ch);
-//   (A2_BUF[2 * d] = Dl), (A2_BUF[2 * d + 1] = Dh);
-// }
-
-// // prettier-ignore
-// function P(
-//   v00, v01, v02, v03, v04, v05, v06, v07,
-//   v08, v09, v10, v11, v12, v13, v14, v15,
-// ) {
-//   G(v00, v04, v08, v12);
-//   G(v01, v05, v09, v13);
-//   G(v02, v06, v10, v14);
-//   G(v03, v07, v11, v15);
-//   G(v00, v05, v10, v15);
-//   G(v01, v06, v11, v12);
-//   G(v02, v07, v08, v13);
-//   G(v03, v04, v09, v14);
-// }
-
-// function block(x, xPos, yPos, outPos, needXor) {
-//   for (let i = 0; i < 256; i++) A2_BUF[i] = x[xPos + i] ^ x[yPos + i];
-//   // columns
-//   for (let i = 0; i < 128; i += 16) {
-//     // prettier-ignore
-//     P(
-//       i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7,
-//       i + 8, i + 9, i + 10, i + 11, i + 12, i + 13, i + 14, i + 15
-//     );
-//   }
-//   // rows
-//   for (let i = 0; i < 16; i += 2) {
-//     // prettier-ignore
-//     P(
-//       i, i + 1, i + 16, i + 17, i + 32, i + 33, i + 48, i + 49,
-//       i + 64, i + 65, i + 80, i + 81, i + 96, i + 97, i + 112, i + 113
-//     );
-//   }
-//   if (needXor) for (let i = 0; i < 256; i++) x[outPos + i] ^= A2_BUF[i] ^ x[xPos + i] ^ x[yPos + i];
-//   else for (let i = 0; i < 256; i++) x[outPos + i] = A2_BUF[i] ^ x[xPos + i] ^ x[yPos + i];
-//   A2_BUF.fill(0);
-// }
-
-const num = (i) => `${i}`.padStart(2, '0');
-
-function genP() {
-  let res = `function P(
-   v00: number, v01: number, v02: number, v03: number, v04: number, v05: number, v06: number, v07: number,
-   v08: number, v09: number, v10: number, v11: number, v12: number, v13: number, v14: number, v15: number,
-) {
-`;
-  for (let i = 0; i < 16; i++) {
-    res += `let V${num(i)}l = A2_BUF[2*v${num(i)}], V${num(i)}h = A2_BUF[2*v${num(i)} + 1]; // prettier-ignore\n`;
-  }
-  const G = (a, b, c, d) => {
-    res += `// A: ${a} B: ${b} C: ${c} D: ${d}\n`;
-    const Ah = `V${num(a)}h`, Al = `V${num(a)}l`; // prettier-ignore
-    const Bh = `V${num(b)}h`, Bl = `V${num(b)}l`; // prettier-ignore
-    const Ch = `V${num(c)}h`, Cl = `V${num(c)}l`; // prettier-ignore
-    const Dh = `V${num(d)}h`, Dl = `V${num(d)}l`; // prettier-ignore
-
-    res += `
-    ({ h: ${Ah}, l: ${Al} } = blamka(${Ah}, ${Al}, ${Bh}, ${Bl}));
-    ({ ${Dh}, ${Dl} } = { ${Dh}: ${Dh} ^ ${Ah}, ${Dl}: ${Dl} ^ ${Al} });
-    ({ ${Dh}, ${Dl} } = { ${Dh}: rotr32H(${Dh}, ${Dl}), ${Dl}: rotr32L(${Dh}, ${Dl}) });
-    ({ h: ${Ch}, l: ${Cl} } = blamka(${Ch}, ${Cl}, ${Dh}, ${Dl}));
-    ({ ${Bh}, ${Bl} } = { ${Bh}: ${Bh} ^ ${Ch}, ${Bl}: ${Bl} ^ ${Cl} });
-    ({ ${Bh}, ${Bl} } = { ${Bh}: rotrSH(${Bh}, ${Bl}, 24), ${Bl}: rotrSL(${Bh}, ${Bl}, 24) });
-    ({ h: ${Ah}, l: ${Al} } = blamka(${Ah}, ${Al}, ${Bh}, ${Bl}));
-    ({ ${Dh}, ${Dl} } = { ${Dh}: ${Dh} ^ ${Ah}, ${Dl}: ${Dl} ^ ${Al} });
-    ({ ${Dh}, ${Dl} } = { ${Dh}: rotrSH(${Dh}, ${Dl}, 16), ${Dl}: rotrSL(${Dh}, ${Dl}, 16) });
-    ({ h: ${Ch}, l: ${Cl} } = blamka(${Ch}, ${Cl}, ${Dh}, ${Dl}));
-    ({ ${Bh}, ${Bl} } = { ${Bh}: ${Bh} ^ ${Ch}, ${Bl}: ${Bl} ^ ${Cl} });
-    ({ ${Bh}, ${Bl} } = { ${Bh}: rotrBH(${Bh}, ${Bl}, 63), ${Bl}: rotrBL(${Bh}, ${Bl}, 63) });
-    
-    
-`;
-  };
-
-  G(0, 4, 8, 12);
-  G(1, 5, 9, 13);
-  G(2, 6, 10, 14);
-  G(3, 7, 11, 15);
-  G(0, 5, 10, 15);
-  G(1, 6, 11, 12);
-  G(2, 7, 8, 13);
-  G(3, 4, 9, 14);
-
-  for (let i = 0; i < 16; i++) {
-    res += `(A2_BUF[2 * v${num(i)}] = V${num(i)}l), (A2_BUF[2 * v${num(i)} + 1] = V${num(i)}h);\n`;
-  }
-  res += `
-}`;
-  return res;
+function rotate(i, Ah, Al, bits) {
+  const h = V(i, 'h');
+  const l = V(i, 'l');
+  if (bits === 32) return `${IND}xh = ${h} ^ ${Ah}; ${h} = ${l} ^ ${Al}; ${l} = xh;`;
+  const xor = `${IND}xh = ${h} ^ ${Ah}; xl = ${l} ^ ${Al};`;
+  if (bits === 24)
+    return `${xor}\n${IND}${h} = (xh >>> 24) | (xl << 8); ${l} = (xh << 8) | (xl >>> 24);`;
+  if (bits === 16)
+    return `${xor}\n${IND}${h} = (xh >>> 16) | (xl << 16); ${l} = (xh << 16) | (xl >>> 16);`;
+  return `${xor}\n${IND}${h} = (xh << 1) | (xl >>> 31); ${l} = (xh >>> 31) | (xl << 1);`;
 }
 
-function genBlock() {
-  let res = `function block(x: Uint32Array, xPos: number, yPos: number, outPos: number, needXor: boolean) {
-`;
-  for (let i = 0; i < 256; i++) res += `let A2_BUF${num(i)} = x[xPos + ${i}] ^ x[yPos + ${i}];\n`;
+function genStep(positions, [target, operand, rotated, bits]) {
+  const Al = V(positions[target], 'l');
+  const Ah = V(positions[target], 'h');
+  const Bl = V(positions[operand], 'l');
+  const Bh = V(positions[operand], 'h');
+  return `${IND}rl = (((${Al} + ${Bl}) | 0) + (Math.imul(${Al}, ${Bl}) << 1)) | 0;
+${IND}${Ah} = (((${Ah} + ${Bh}) | 0) + fHi(${Al}, ${Bl}, rl)) | 0;
+${IND}${Al} = rl;
+${rotate(positions[rotated], Ah, Al, bits)}`;
+}
 
-  function G(a, b, c, d) {
-    res += `
-    {
-      let Al = A2_BUF${num(2 * a)}, Ah = A2_BUF${num(2 * a + 1)}; // prettier-ignore
-      let Bl = A2_BUF${num(2 * b)}, Bh = A2_BUF${num(2 * b + 1)}; // prettier-ignore
-      let Cl = A2_BUF${num(2 * c)}, Ch = A2_BUF${num(2 * c + 1)}; // prettier-ignore
-      let Dl = A2_BUF${num(2 * d)}, Dh = A2_BUF${num(2 * d + 1)}; // prettier-ignore
-
-      ({ h: Ah, l: Al } = blamka(Ah, Al, Bh, Bl));
-      ({ Dh, Dl } = { Dh: Dh ^ Ah, Dl: Dl ^ Al });
-      ({ Dh, Dl } = { Dh: rotr32H(Dh, Dl), Dl: rotr32L(Dh, Dl) });
-
-      ({ h: Ch, l: Cl } = blamka(Ch, Cl, Dh, Dl));
-      ({ Bh, Bl } = { Bh: Bh ^ Ch, Bl: Bl ^ Cl });
-      ({ Bh, Bl } = { Bh: rotrSH(Bh, Bl, 24), Bl: rotrSL(Bh, Bl, 24) });
-
-      ({ h: Ah, l: Al } = blamka(Ah, Al, Bh, Bl));
-      ({ Dh, Dl } = { Dh: Dh ^ Ah, Dl: Dl ^ Al });
-      ({ Dh, Dl } = { Dh: rotrSH(Dh, Dl, 16), Dl: rotrSL(Dh, Dl, 16) });
-
-      ({ h: Ch, l: Cl } = blamka(Ch, Cl, Dh, Dl));
-      ({ Bh, Bl } = { Bh: Bh ^ Ch, Bl: Bl ^ Cl });
-      ({ Bh, Bl } = { Bh: rotrBH(Bh, Bl, 63), Bl: rotrBL(Bh, Bl, 63) });
-
-      (A2_BUF${num(2 * a)} = Al), (A2_BUF${num(2 * a + 1)} = Ah);
-      (A2_BUF${num(2 * b)} = Bl), (A2_BUF${num(2 * b + 1)} = Bh);
-      (A2_BUF${num(2 * c)} = Cl), (A2_BUF${num(2 * c + 1)} = Ch);
-      (A2_BUF${num(2 * d)} = Dl), (A2_BUF${num(2 * d + 1)} = Dh);
-    }
-    `;
-  }
-
-  function P(v00, v01, v02, v03, v04, v05, v06, v07, v08, v09, v10, v11, v12, v13, v14, v15) {
-    G(v00, v04, v08, v12);
-    G(v01, v05, v09, v13);
-    G(v02, v06, v10, v14);
-    G(v03, v07, v11, v15);
-    G(v00, v05, v10, v15);
-    G(v01, v06, v11, v12);
-    G(v02, v07, v08, v13);
-    G(v03, v04, v09, v14);
-  }
-  // columns (8)
-  for (let i = 0; i < 128; i += 16) {
-    // prettier-ignore
-    P(
-      i, i + 1, i + 2, i + 3, i + 4, i + 5, i + 6, i + 7,
-      i + 8, i + 9, i + 10, i + 11, i + 12, i + 13, i + 14, i + 15
+function genHalf() {
+  const out = [];
+  for (let s = 0; s < steps.length; s++) {
+    const [target, operand, rotated, bits] = steps[s];
+    const A = names[target];
+    const B = names[operand];
+    const R = names[rotated];
+    out.push(
+      `${IND}// step ${s + 1}: ${A} += ${B} + 2*${A}l${B}l; ${R} = rotr64(${R}^${A}, ${bits}) - all 4 chains`
     );
+    for (let chain = 0; chain < 4; chain++) out.push(genStep(chains[chain], steps[s]));
   }
-  // rows (8)
-  for (let i = 0; i < 16; i += 2) {
-    // prettier-ignore
-    P(
-      i, i + 1, i + 16, i + 17, i + 32, i + 33, i + 48, i + 49,
-      i + 64, i + 65, i + 80, i + 81, i + 96, i + 97, i + 112, i + 113
-    );
-  }
-
-  res += `  if (needXor) {\n`;
-  for (let i = 0; i < 256; i++)
-    res += `    x[outPos + ${i}] ^= A2_BUF${num(i)} ^ x[xPos + ${i}] ^ x[yPos + ${i}];\n`;
-  res += `  } else {\n`;
-  for (let i = 0; i < 256; i++)
-    res += `    x[outPos + ${i}] = A2_BUF${num(i)} ^ x[xPos + ${i}] ^ x[yPos + ${i}];\n`;
-  res += '  }';
-  res += `
-}`;
-  return res;
+  return out.join('\n');
 }
 
-// console.log(genBlock());
-
-function genBlock2() {
-  let res = `function block(x: Uint32Array, xPos: number, yPos: number, outPos: number, needXor: boolean) {
-  for (let i = 0; i < 256; i++) A2_BUF[i] = x[xPos + i] ^ x[yPos + i];
-`;
-  // columns (8)
-  for (let i = 0; i < 128; i += 16) {
-    res += ` // prettier-ignore
-  P(
-    ${i}, ${i + 1}, ${i + 2}, ${i + 3}, ${i + 4}, ${i + 5}, ${i + 6}, ${i + 7},
-    ${i + 8}, ${i + 9}, ${i + 10}, ${i + 11}, ${i + 12}, ${i + 13}, ${i + 14}, ${i + 15}
-  );
-`;
+// Rotate the four slots of matrix row `row` left by `k` (slot j takes slot j + k), reusing xl/xh.
+function rotateRow(row, k) {
+  const out = [];
+  for (const [half, tmp] of [
+    ['l', 'xl'],
+    ['h', 'xh'],
+  ]) {
+    const s = (j) => V(4 * row + (j % 4), half);
+    if (k === 2)
+      out.push(
+        `${tmp} = ${s(0)}; ${s(0)} = ${s(2)}; ${s(2)} = ${tmp}; ${tmp} = ${s(1)}; ${s(1)} = ${s(3)}; ${s(3)} = ${tmp};`
+      );
+    else if (k === 1)
+      out.push(
+        `${tmp} = ${s(0)}; ${s(0)} = ${s(1)}; ${s(1)} = ${s(2)}; ${s(2)} = ${s(3)}; ${s(3)} = ${tmp};`
+      );
+    else
+      out.push(
+        `${tmp} = ${s(3)}; ${s(3)} = ${s(2)}; ${s(2)} = ${s(1)}; ${s(1)} = ${s(0)}; ${s(0)} = ${tmp};`
+      );
   }
-  // rows (8)
-  for (let i = 0; i < 16; i += 2) {
-    res += ` // prettier-ignore
-  P(
-    ${i}, ${i + 1}, ${i + 16}, ${i + 17}, ${i + 32}, ${i + 33}, ${i + 48}, ${i + 49},
-    ${i + 64}, ${i + 65}, ${i + 80}, ${i + 81}, ${i + 96}, ${i + 97}, ${i + 112}, ${i + 113}
-  );
-`;
-  }
-  res += `
-  if (needXor) for (let i = 0; i < 256; i++) x[outPos + i] ^= A2_BUF[i] ^ x[xPos + i] ^ x[yPos + i];
-  else for (let i = 0; i < 256; i++) x[outPos + i] = A2_BUF[i] ^ x[xPos + i] ^ x[yPos + i];
-  A2_BUF.fill(0);`;
-  res += `
-}`;
-  return res;
+  return out.map((l) => IND + l).join('\n');
 }
 
-console.log(genBlock2());
+// i32 offset of the low half of word `w` (0..15) inside one P() group, relative to its base.
+// Row groups are 32 consecutive i32; transposed output writes column groups (word pairs 32 apart).
+const rowOff = (w) => 2 * w;
+const colOff = (w) => (w >> 1) * 32 + 2 * (w & 1);
+const at = (base, off) => (off ? `${base} + ${off}` : base);
+// Row r is rotated left once by r slots between the column and diagonal halves, so word 4r + k
+// ends in slot 4r + ((k - r) mod 4); transposed stores undo that directly with zero extra moves.
+const slot = (w) => 4 * (w >> 2) + (((w & 3) - (w >> 2) + 4) & 3);
+
+function generate() {
+  const words = Array.from({ length: 16 }, (_, w) => w);
+  const loads = words.map((w) => {
+    const [l, h] = [rowOff(w), rowOff(w) + 1];
+    return `  let ${V(w, 'l')} = A2_BUF[${at('s', l)}], ${V(w, 'h')} = A2_BUF[${at('s', h)}];`;
+  });
+  const stores = words.map((w) => {
+    const [l, h] = [colOff(w), colOff(w) + 1];
+    return `  A2_BUF[${at('d', l)}] = ${V(slot(w), 'l')}; A2_BUF[${at('d', h)}] = ${V(slot(w), 'h')};`;
+  });
+  return `${START}
+// Generated by test/misc/unrolled-argon2.js. Do not edit by hand.
+// prettier-ignore
+const fHi = (a: number, b: number, rl: number): number =>
+  ((((a >>> 0) + 0.5) * ${INV31}) * ((b >>> 0) + 0.5) - (rl ^ -2147483648) * ${INV32}) | 0;
+// prettier-ignore
+function P(s: number, d: number) {
+  // No-op for valid offsets (s <= 480, d <= 540), lets the JIT drop overflow/bounds checks.
+  s &= 0x1ff; d &= 0x3ff;
+  let rl = 0, xl = 0, xh = 0;
+${loads.join('\n')}
+  // r = 0: G(0, 4, 8, 12), G(1, 5, 9, 13), G(2, 6, 10, 14), G(3, 7, 11, 15), four chains
+  // interleaved; rows 1..3 then rotate left by 1..3 so r = 1 computes the diagonals.
+  for (let r = 0; ; r++) {
+${genHalf()}
+    if (r) break;
+    // rows 1..3: rotate left by 1, 2, 3 slots
+${rotateRow(1, 1)}
+${rotateRow(2, 2)}
+${rotateRow(3, 3)}
+  }
+  // Row r sits rotated left by r slots; transposed column stores undo that and transpose the
+  // 8x8 matrix of 16-byte registers in one pass.
+${stores.join('\n')}
+}
+${END}`;
+}
+
+const generated = generate();
+const target = new URL('../../src/argon2.ts', import.meta.url);
+if (process.argv[2] === '--check' || process.argv[2] === '--write') {
+  const source = readFileSync(target, 'utf8');
+  const start = source.indexOf(START);
+  const end = source.indexOf(END, start);
+  assert.notEqual(start, -1, `missing source marker: ${START}`);
+  assert.notEqual(end, -1, `missing source marker: ${END}`);
+  if (process.argv[2] === '--write') {
+    writeFileSync(target, source.slice(0, start) + generated + source.slice(end + END.length));
+    console.log('updated src/argon2.ts permutation');
+  } else {
+    assert.equal(source.slice(start, end + END.length), generated);
+    console.log('src/argon2.ts permutation matches generator');
+  }
+} else if (process.argv.length === 2) {
+  console.log(generated);
+} else {
+  console.error('Usage: node test/misc/unrolled-argon2.js [--check|--write]');
+  process.exitCode = 1;
+}
