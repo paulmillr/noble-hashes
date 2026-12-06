@@ -208,7 +208,8 @@ export const cshake128: CHashXOF<Keccak, cShakeOpts> = /* @__PURE__ */ gencShake
 export const cshake256: CHashXOF<Keccak, cShakeOpts> = /* @__PURE__ */ gencShake(0x1f, 136, 32);
 
 // Sponge state after absorbing bytepad(encode_string("KMAC") || encode_string(""), rate), per rate.
-const KMAC_PREFIX: Record<number, Uint32Array> = {};
+// Null prototype prevents ambient Object.prototype pollution at the numeric rate keys.
+const KMAC_PREFIX: Record<number, Uint32Array> = Object.create(null);
 
 /**
  * Internal KMAC class.
