@@ -15,6 +15,7 @@ import { pbkdf2, pbkdf2Async } from '../src/pbkdf2.ts';
 import { scrypt, scryptAsync } from '../src/scrypt.ts';
 import {
   cshake128,
+  keccakprg,
   kmac128,
   kt128,
   parallelhash128,
@@ -52,6 +53,50 @@ describe('noble-hashes only', () => {
     throws(() => new T(64, null, 8, false), TypeError);
     throws(() => new T(64, 32, 1.5, false), RangeError);
     throws(() => new T(-1, 32, 8, false), RangeError);
+  });
+  it('short SHA-2 ignores a live shared schedule when block processing fails', () => {
+    const message = Uint8Array.of(1, 2, 3);
+    const expected = sha224(message);
+    class InterruptedSHA256 extends _SHA256 {
+      protected process(view: DataView, offset: number): void {
+        super.process(view, offset);
+        // The short hash must initialize its padding even while the shared schedule is live.
+        eql(sha224(message), expected);
+        throw new Error('interrupted');
+      }
+    }
+    for (const length of [0, 64, 128]) {
+      const state = new InterruptedSHA256();
+      const input = new Uint8Array(length);
+      throws(() => state.update(input).digest(), /interrupted/);
+      state.destroy();
+    }
+  });
+  it('KMAC and KeccakPRG write directly into destination bytes', () => {
+    class Destination extends Uint8Array {
+      set(): never {
+        throw new Error('unexpected destination set');
+      }
+      subarray(): never {
+        throw new Error('unexpected destination subarray');
+      }
+    }
+    const key = Uint8Array.of(1, 2, 3);
+    const msg = Uint8Array.of(4, 5);
+    const expected = kmac128(key, msg);
+    for (const extra of [0, 5]) {
+      const out = new Destination(expected.length + extra).fill(0xaa);
+      kmac128.create(key).update(msg).digestInto(out);
+      eql(Uint8Array.from(out), Uint8Array.of(...expected, ...new Uint8Array(extra).fill(0xaa)));
+    }
+    const prg = keccakprg();
+    prg.addEntropy(key);
+    const copy = prg.clone();
+    const out = new Destination(2 * prg.blockLen + 1);
+    eql(prg.xofInto(out) === out, true);
+    eql(Uint8Array.from(out), copy.randomBytes(out.length));
+    prg.destroy();
+    copy.destroy();
   });
   it('_primeRoots derives SHA256 IV/K and rejects corrupted roots', () => {
     eql(

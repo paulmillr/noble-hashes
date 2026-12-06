@@ -276,6 +276,33 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
       }
     });
 
+    it('KMAC prefix cache ignores Object.prototype pollution', async () => {
+      // Load a fresh module so neither cache rate has been initialized by an earlier test.
+      const ext = import.meta.url.endsWith('.ts') ? 'ts' : 'js';
+      const url = new URL(`../src/sha3-addons.${ext}`, import.meta.url);
+      url.searchParams.set('kmac-prefix-cache-test', variant);
+      const fresh = await import(url.href);
+      const key = pattern(32);
+      const msg = pattern(17);
+      const expected128 = fresh.kmac128(key, msg, { personalization: EMPTY });
+      const expected256 = fresh.kmac256(key, msg, { personalization: EMPTY });
+      const previous168 = Object.getOwnPropertyDescriptor(Object.prototype, '168');
+      const previous136 = Object.getOwnPropertyDescriptor(Object.prototype, '136');
+      Object.defineProperties(Object.prototype, {
+        168: { configurable: true, value: new Uint32Array(50) },
+        136: { configurable: true, value: new Uint32Array(50) },
+      });
+      try {
+        eql(fresh.kmac128(key, msg), expected128);
+        eql(fresh.kmac256(key, msg), expected256);
+      } finally {
+        if (previous168 === undefined) delete (Object.prototype as any)[168];
+        else Object.defineProperty(Object.prototype, '168', previous168);
+        if (previous136 === undefined) delete (Object.prototype as any)[136];
+        else Object.defineProperty(Object.prototype, '136', previous136);
+      }
+    });
+
     it('tuplehash', () => {
       for (let i = 0; i < TUPLE_VECTORS.length; i++) {
         const v = TUPLE_VECTORS[i];

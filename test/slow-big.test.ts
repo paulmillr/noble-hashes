@@ -2,7 +2,7 @@ import { describe, it } from '@paulmillr/jsbt/test.js';
 import { deepStrictEqual as eql } from 'node:assert';
 import { scryptSync as nodeScryptSync } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { bytesToHex, hexToBytes } from '../src/utils.ts';
+import { _i32, bytesToHex, hexToBytes } from '../src/utils.ts';
 import { RANDOM } from './generator.ts';
 import { HASHES, NIST_1GB_PATTERN } from './hashes.test.ts';
 import { PLATFORMS } from './platform.ts';
@@ -21,7 +21,6 @@ function supportsXgb(x) {
     return false;
   }
 }
-const ZERO_1MB = new Uint8Array(1 * MB);
 const NIST_1MB = new Uint8Array(1 * MB);
 for (let i = 0; i < NIST_1MB.length; i += NIST_1GB_PATTERN.length)
   NIST_1MB.set(NIST_1GB_PATTERN, i);
@@ -75,6 +74,16 @@ export function test(
   const HASHES = hashes;
   const serial = it.serial || it;
   const run = () => {
+    if (variant === 'noble')
+      serial('scrypt and SHA-3 word views span 4 GiB', () => {
+        const bytes = new Uint8Array(4 * GB + 8);
+        for (const view of [bytes, bytes.subarray(4, bytes.length - 1)]) {
+          const words = _i32(view);
+          eql(words.length, Math.floor(view.byteLength / 4));
+          words[words.length - 1] = -1;
+          eql(view[words.byteLength - 1], 255);
+        }
+      });
     // Very slow hash test, hashes 16 gb of data. Tests overflows in u32/i32
     // Takes 4h
     for (let h in HASHES) {
@@ -88,10 +97,14 @@ export function test(
       }
       if (hash.node_obj) {
         serial(`Node: ${h} 4GB single update`, () => {
+          const input = new Uint8Array(4 * GB);
+          // Mark full rate blocks near both ends. Zero-only input masks missing word reads.
+          input[0] = 0x31;
+          input[input.length - 256] = 0xb7;
           const nodeH = hash.node_obj();
-          for (let i = 0; i < 4 * 1024; i++) nodeH.update(ZERO_1MB);
-          // Allocate only in the one-shot test that needs a contiguous >32-bit input.
-          eql(hash.fn(new Uint8Array(4 * GB)), Uint8Array.from(nodeH.digest()));
+          for (let pos = 0; pos < input.length; pos += MB)
+            nodeH.update(input.subarray(pos, pos + MB));
+          eql(hash.fn(input), Uint8Array.from(nodeH.digest()));
         });
         it(`Node: ${h} 16GB partial update`, () => {
           const nodeH = hash.node_obj();

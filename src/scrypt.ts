@@ -7,7 +7,7 @@ import { _SHA256 } from './sha2.ts';
 // prettier-ignore
 import {
   abytes, anumber, asyncLoop,
-  checkOpts, _checkOutputLength, clean, copyBytes, _createHasher, createView, kdfInputToBytes,
+  checkOpts, _checkOutputLength, clean, copyBytes, _createHasher, _i32, createView, kdfInputToBytes,
   swap32IfBE,
   type KDFInput
 } from './utils.ts';
@@ -239,7 +239,7 @@ function scryptInit(password: KDFInput, salt: KDFInput, _opts?: ScryptOpts) {
     if (B) clean(B);
     throw error;
   }
-  const B32 = new Int32Array(B.buffer, B.byteOffset, B.byteLength >>> 2);
+  const B32 = _i32(B);
   let blockMixCb: (() => void) | undefined;
   if (onProgress) {
     const totalBlockMix = 2 * N * p;
