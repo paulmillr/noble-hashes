@@ -1,6 +1,6 @@
 # Changelog for noble-hashes
 
-## 2.5.0 (2026-12-05)
+## 2.5.0 (2026-12-06)
 
 Massive speed-up of all algorithms: up to 1GiB blake3!
 
