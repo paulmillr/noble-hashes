@@ -345,7 +345,11 @@ function fromBI(s: Int32Array, words: number): void {
   }
 }
 
+// Bitmask of the 6 lane-complemented lanes: 1, 7, 8, 14, 17, 22.
+const LC_MASK = 0x424182;
+
 // Toggle the 6 lane-complemented lanes (1, 7, 8, 14, 17, 22) around keccakP1600BI.
+// On a zeroed state, this initializes the 6 complemented lanes to ~0 = -1 (LC-zero).
 function flipLC(s: Int32Array): void {
   s[2] = ~s[2];
   s[3] = ~s[3];
@@ -374,9 +378,52 @@ function keccakP1600(s: Int32Array, rounds: number): void {
   wipeScratch();
 }
 
-// Keep multi-block absorbs in bit-interleaved, lane-complemented form across blocks so the full
-// 25-lane state converts only once per update() call and only rate lanes convert per block.
-// XOR commutes with bitwise NOT, so lane complementation stays intact across XOR absorbs.
+// XOR one byte `x` at byte offset `pos` into BI+LC state `s`.
+// XOR commutes with bitwise NOT, so lane complementation stays intact across absorbs.
+function xorByteBI(s: Int32Array, pos: number, x: number): void {
+  const u = unshuffle32(x & 0xff);
+  const w = (pos >>> 3) << 1;
+  const shift = (pos & 7) << 2;
+  s[w] ^= (u & 0xf) << shift;
+  s[w + 1] ^= (u >>> 16) << shift;
+}
+
+// Read one byte at byte offset `pos` from BI+LC state `s` without mutating `s`.
+function readByteBI(s: Int32Array, pos: number): number {
+  const lane = pos >>> 3;
+  const w = lane << 1;
+  const inv = -((LC_MASK >>> lane) & 1);
+  const shift = (pos & 7) << 2;
+  return shuffle32((((s[w] ^ inv) >>> shift) & 0xf) | ((((s[w + 1] ^ inv) >>> shift) & 0xf) << 16));
+}
+
+// XOR `take` bytes from `data[inPos..)` into BI+LC state `s` at byte offset `statePos`.
+function absorbBytesBI(
+  s: Int32Array,
+  statePos: number,
+  data: Uint8Array,
+  inPos: number,
+  take: number
+): void {
+  const end = inPos + take;
+  while (inPos < end && (statePos & 7) !== 0) xorByteBI(s, statePos++, data[inPos++]);
+  let w = (statePos >>> 3) << 1;
+  while (inPos + 8 <= end) {
+    const lo = unshuffle32(
+      data[inPos] | (data[inPos + 1] << 8) | (data[inPos + 2] << 16) | (data[inPos + 3] << 24)
+    );
+    const hi = unshuffle32(
+      data[inPos + 4] | (data[inPos + 5] << 8) | (data[inPos + 6] << 16) | (data[inPos + 7] << 24)
+    );
+    s[w++] ^= (lo & 0xffff) | (hi << 16);
+    s[w++] ^= (lo >>> 16) | (hi & 0xffff0000);
+    inPos += 8;
+    statePos += 8;
+  }
+  while (inPos < end) xorByteBI(s, statePos++, data[inPos++]);
+}
+
+// Absorb `blocks` aligned full rate blocks directly from native `data` into BI+LC state `s`.
 function absorbBlocksBI(
   s: Int32Array,
   data: Int32Array,
@@ -385,8 +432,6 @@ function absorbBlocksBI(
   rateWords: number,
   rounds: number
 ): void {
-  toBI(s, 50);
-  flipLC(s);
   for (let b = 0; b < blocks; b++, offset += rateWords) {
     for (let i = 0; i < rateWords; i += 2) {
       const lo = unshuffle32(data[offset + i]);
@@ -396,9 +441,63 @@ function absorbBlocksBI(
     }
     keccakP1600BI(s, rounds);
   }
-  flipLC(s);
-  fromBI(s, 50);
   wipeScratch();
+}
+
+// Squeeze `blocks` aligned full rate blocks from BI+LC state `s` directly into native `out`.
+function squeezeBlocksBI(
+  s: Int32Array,
+  out: Int32Array,
+  offset: number,
+  blocks: number,
+  rateWords: number,
+  rounds: number,
+  permuteFirst: boolean
+): void {
+  for (let b = 0; b < blocks; b++, offset += rateWords) {
+    if (b > 0 || permuteFirst) keccakP1600BI(s, rounds);
+    for (let i = 0; i < rateWords; i += 2) {
+      const inv = -((LC_MASK >>> (i >>> 1)) & 1);
+      const ev = s[i] ^ inv;
+      const od = s[i + 1] ^ inv;
+      out[offset + i] = shuffle32((ev & 0xffff) | (od << 16));
+      out[offset + i + 1] = shuffle32((ev >>> 16) | (od & 0xffff0000));
+    }
+  }
+  if (blocks > 1 || permuteFirst) wipeScratch();
+}
+
+// Read `take` bytes from BI+LC state `s` at `statePos` into `out[outPos..)`.
+function squeezeBytesBI(
+  s: Int32Array,
+  statePos: number,
+  out: Uint8Array,
+  outPos: number,
+  take: number
+): void {
+  const end = outPos + take;
+  while (outPos < end && (statePos & 7) !== 0) out[outPos++] = readByteBI(s, statePos++);
+  let lane = statePos >>> 3;
+  while (outPos + 8 <= end) {
+    const w = lane << 1;
+    const inv = -((LC_MASK >>> lane) & 1);
+    const ev = s[w] ^ inv;
+    const od = s[w + 1] ^ inv;
+    const lo = shuffle32((ev & 0xffff) | (od << 16));
+    const hi = shuffle32((ev >>> 16) | (od & 0xffff0000));
+    out[outPos] = lo;
+    out[outPos + 1] = lo >>> 8;
+    out[outPos + 2] = lo >>> 16;
+    out[outPos + 3] = lo >>> 24;
+    out[outPos + 4] = hi;
+    out[outPos + 5] = hi >>> 8;
+    out[outPos + 6] = hi >>> 16;
+    out[outPos + 7] = hi >>> 24;
+    lane++;
+    outPos += 8;
+    statePos += 8;
+  }
+  while (outPos < end) out[outPos++] = readByteBI(s, statePos++);
 }
 
 // Never pass a view of the sponge state to a destination-defined set method.
@@ -531,7 +630,11 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
         const blocks = Math.floor((len - pos) / blockLen);
         if (canBatchBI && blocks >= 2) {
           checkRounds(this.rounds);
+          toBI(stateI32, 50);
+          flipLC(stateI32);
           absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, this.rounds);
+          flipLC(stateI32);
+          fromBI(stateI32, 50);
           pos += blocks * blockLen;
           this.posOut = 0;
           continue;
@@ -605,8 +708,13 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     this.destroyed = true;
     this.state.fill(0);
   }
+  protected _stateBI(): boolean {
+    return false;
+  }
   _cloneInto(to?: Keccak): Keccak {
     const { blockLen, suffix, outputLen, rounds, enableXOF } = this;
+    if (to !== undefined && (!(to instanceof Keccak) || to._stateBI() !== this._stateBI()))
+      throw new TypeError('cannot clone between incompatible Keccak instances');
     to ||= new Keccak(blockLen, suffix, outputLen, enableXOF, rounds);
     // Reused destinations can come from a different rate/capacity variant, so clone must rewrite
     // the sponge geometry as well as the state words.
@@ -629,46 +737,172 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
   }
 }
 
+/**
+ * Resettable Keccak sponge that keeps its internal state natively in bit-interleaved,
+ * lane-complemented form so absorbs, squeezes, and permutations avoid full-state conversions.
+ * Designed for plain sponge / SHAKE workloads that reuse one instance across many short inputs.
+ * @param blockLen - absorb/squeeze rate in bytes
+ * @param suffix - domain separation suffix byte
+ * @param outputLen - default digest length in bytes
+ * @param enableXOF - whether XOF output is allowed
+ * @param rounds - number of Keccak-f rounds
+ * @example
+ * Reuse one SHAKE128 sponge across multiple seeds without reallocating.
+ * ```ts
+ * const h = new ResettableKeccak(168, 0x1f, 16, true);
+ * const a = h.update(new Uint8Array([1, 2, 3])).xof(32);
+ * const b = h.reset().update(new Uint8Array([4, 5, 6])).xof(32);
+ * h.destroy();
+ * ```
+ */
+export class ResettableKeccak extends Keccak implements HashXOF<ResettableKeccak> {
+  constructor(
+    blockLen: number,
+    suffix: number,
+    outputLen: number,
+    enableXOF = false,
+    rounds: number = 24
+  ) {
+    super(blockLen, suffix, outputLen, enableXOF, rounds);
+    flipLC(this.stateI32);
+  }
+  clone(): ResettableKeccak {
+    return this._cloneInto();
+  }
+  protected keccak(): void {
+    const { rounds } = this;
+    checkRounds(rounds);
+    keccakP1600BI(this.stateI32, rounds);
+    wipeScratch();
+    this.posOut = 0;
+    this.pos = 0;
+  }
+  update(data: Uint8Array): this {
+    aexists(this);
+    abytes(data);
+    const { blockLen, stateI32 } = this;
+    const len = data.length;
+    const canBatch = isLE && blockLen % 8 === 0 && data.byteOffset % 4 === 0 && len >= blockLen;
+    const dataI32 = canBatch ? _i32(data) : undefined;
+    const blockLen32 = blockLen >>> 2;
+    for (let pos = 0; pos < len;) {
+      if (dataI32 !== undefined && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
+        const blocks = Math.floor((len - pos) / blockLen);
+        checkRounds(this.rounds);
+        absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, this.rounds);
+        pos += blocks * blockLen;
+        this.posOut = 0;
+        continue;
+      }
+      const take = Math.min(blockLen - this.pos, len - pos);
+      absorbBytesBI(stateI32, this.pos, data, pos, take);
+      this.pos += take;
+      pos += take;
+      if (this.pos === blockLen) this.keccak();
+    }
+    return this;
+  }
+  protected finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    const { stateI32, suffix, pos, blockLen } = this;
+    xorByteBI(stateI32, pos, suffix);
+    if ((suffix & 0x80) !== 0 && pos === blockLen - 1) this.keccak();
+    xorByteBI(stateI32, blockLen - 1, 0x80);
+    this.keccak();
+  }
+  protected writeInto(out: Uint8Array, length?: number): Uint8Array<ArrayBuffer> {
+    aexists(this, false);
+    abytes(out);
+    this.finish();
+    const { blockLen, stateI32 } = this;
+    const len = length ?? out.length;
+    const canBatch = isLE && blockLen % 8 === 0 && out.byteOffset % 4 === 0 && len >= blockLen;
+    const outI32 = canBatch ? _i32(out) : undefined;
+    const blockLen32 = blockLen >>> 2;
+    for (let pos = 0; pos < len;) {
+      if (
+        outI32 !== undefined &&
+        (this.posOut === 0 || this.posOut >= blockLen) &&
+        pos % 4 === 0 &&
+        len - pos >= blockLen
+      ) {
+        const blocks = Math.floor((len - pos) / blockLen);
+        const permFirst = this.posOut >= blockLen;
+        if (blocks > 1 || permFirst) checkRounds(this.rounds);
+        squeezeBlocksBI(stateI32, outI32, pos / 4, blocks, blockLen32, this.rounds, permFirst);
+        pos += blocks * blockLen;
+        this.posOut = blockLen;
+        continue;
+      }
+      if (this.posOut >= blockLen) this.keccak();
+      const take = Math.min(blockLen - this.posOut, len - pos);
+      squeezeBytesBI(stateI32, this.posOut, out, pos, take);
+      this.posOut += take;
+      pos += take;
+    }
+    return out as Uint8Array<ArrayBuffer>;
+  }
+  protected _stateBI(): boolean {
+    return true;
+  }
+  /**
+   * Resets live sponge state to empty so the instance can be reused without reallocating buffers.
+   * Works after `update()` or `xofInto()`, and throws after `destroy()` / `digest()` / `digestInto()`.
+   * @returns The same instance for chaining.
+   * @throws If the hash instance has been destroyed. {@link Error}
+   * @example
+   * Reset a sponge between independent messages.
+   * ```ts
+   * const h = shake128.create();
+   * h.update(new Uint8Array([1])).xof(32);
+   * h.reset().update(new Uint8Array([2])).xof(32);
+   * h.destroy();
+   * ```
+   */
+  reset(): this {
+    aexists(this, false);
+    this.state.fill(0);
+    flipLC(this.stateI32);
+    this.pos = 0;
+    this.posOut = 0;
+    this.finished = false;
+    return this;
+  }
+  _cloneInto(to?: ResettableKeccak): ResettableKeccak {
+    const { blockLen, suffix, outputLen, rounds, enableXOF } = this;
+    to ||= new ResettableKeccak(blockLen, suffix, outputLen, enableXOF, rounds);
+    return super._cloneInto(to) as ResettableKeccak;
+  }
+}
+
 function keccakOneShotCore(
   input: Uint8Array,
   len: number,
   suffix: number,
   blockLen: number,
   outputLen: number,
-  state: Uint8Array,
-  state32: Uint32Array,
   stateI32: Int32Array
 ): Uint8Array<ArrayBuffer> {
-  for (let i = 0; i < len; i++) state[i] = input[i];
-  state[len] ^= suffix;
-  // Only lanes covering 0..len (plus the closing 0x80 at bit 63 of the last rate lane) are
-  // non-zero. Bit 63 maps to bit 31 of the odd BI word, so when len < blockLen - 8 we inject
-  // it directly in BI space without converting the last rate lane.
-  const inWords = ((len >>> 3) + 1) << 1;
-  const lastInTail = len >= blockLen - 8;
-  if (lastInTail) state[blockLen - 1] ^= 0x80;
-  swap32IfBE(state32);
-  toBI(stateI32, inWords);
-  if (!lastInTail) stateI32[(blockLen >>> 2) - 1] = -0x80000000;
   flipLC(stateI32);
+  absorbBytesBI(stateI32, 0, input, 0, len);
+  xorByteBI(stateI32, len, suffix);
+  // All built-in SHA3/Keccak rates (72, 104, 136, 144) are multiples of 8:
+  // byte `blockLen - 1` bit 7 maps to bit 31 of the odd BI word of the last rate lane.
+  stateI32[(blockLen >>> 2) - 1] ^= -0x80000000;
   keccakP1600BI(stateI32, 24);
-  flipLC(stateI32);
-  fromBI(stateI32, ((outputLen + 7) >>> 3) << 1);
-  swap32IfBE(state32);
   wipeScratch();
   const out = new Uint8Array(outputLen);
-  for (let i = 0; i < outputLen; i++) out[i] = state[i];
+  squeezeBytesBI(stateI32, 0, out, 0, outputLen);
   return out as Uint8Array<ArrayBuffer>;
 }
 
-// Fixed-output 24-round sponge for built-in SHA3 / Keccak hashes. Keeps XOF, custom round counts,
-// and public constructor validation on `Keccak` so tree-shaken SHA3 bundles skip them.
+// Fixed-output 24-round BI+LC-native sponge for built-in SHA3 / Keccak hashes. Keeps XOF,
+// custom round counts, and public constructor validation on `Keccak` so tree-shaken SHA3 bundles
+// skip them.
 class KeccakFixed implements Hash<KeccakFixed> {
-  protected state: Uint8Array;
   protected pos = 0;
-  protected posOut = 0;
   protected finished = false;
-  protected state32: Uint32Array;
   protected stateI32: Int32Array;
   protected destroyed = false;
 
@@ -681,45 +915,35 @@ class KeccakFixed implements Hash<KeccakFixed> {
     this.blockLen = blockLen;
     this.suffix = suffix;
     this.outputLen = outputLen;
-    const buffer = new ArrayBuffer(200);
-    this.state = new Uint8Array(buffer);
-    this.state32 = new Uint32Array(buffer);
-    this.stateI32 = new Int32Array(buffer);
+    this.stateI32 = new Int32Array(50);
+    flipLC(this.stateI32);
   }
   clone(): KeccakFixed {
     return this._cloneInto();
   }
   protected keccak(): void {
-    const { state32 } = this;
-    swap32IfBE(state32);
-    keccakP1600(this.stateI32, 24);
-    swap32IfBE(state32);
-    this.posOut = 0;
+    keccakP1600BI(this.stateI32, 24);
+    wipeScratch();
     this.pos = 0;
   }
   update(data: Uint8Array): this {
     aexists(this);
     abytes(data);
-    const { blockLen, state, stateI32 } = this;
+    const { blockLen, stateI32 } = this;
     const len = data.length;
     const blockLen32 = blockLen >>> 2;
-    const dataI32 = data.byteOffset % 4 === 0 && len >= blockLen ? _i32(data) : undefined;
+    const dataI32 = isLE && data.byteOffset % 4 === 0 && len >= blockLen ? _i32(data) : undefined;
     for (let pos = 0; pos < len;) {
       if (dataI32 !== undefined && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
         const blocks = Math.floor((len - pos) / blockLen);
-        if (isLE && blocks >= 2) {
-          absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, 24);
-          pos += blocks * blockLen;
-          this.posOut = 0;
-          continue;
-        }
-        for (let i = 0, o = pos / 4; i < blockLen32; i++) stateI32[i] ^= dataI32[o + i];
-        pos += blockLen;
-        this.keccak();
+        absorbBlocksBI(stateI32, dataI32, pos / 4, blocks, blockLen32, 24);
+        pos += blocks * blockLen;
         continue;
       }
       const take = Math.min(blockLen - this.pos, len - pos);
-      for (let i = 0; i < take; i++) state[this.pos++] ^= data[pos++];
+      absorbBytesBI(stateI32, this.pos, data, pos, take);
+      this.pos += take;
+      pos += take;
       if (this.pos === blockLen) this.keccak();
     }
     return this;
@@ -728,11 +952,11 @@ class KeccakFixed implements Hash<KeccakFixed> {
     aexists(this);
     aoutput(out, this);
     this.finished = true;
-    const { state, suffix, pos, blockLen, outputLen } = this;
-    state[pos] ^= suffix;
-    state[blockLen - 1] ^= 0x80;
+    const { stateI32, suffix, pos, blockLen, outputLen } = this;
+    xorByteBI(stateI32, pos, suffix);
+    stateI32[(blockLen >>> 2) - 1] ^= -0x80000000;
     this.keccak();
-    for (let i = 0; i < outputLen; i++) out[i] = state[i];
+    squeezeBytesBI(stateI32, 0, out, 0, outputLen);
     this.destroy();
   }
   digest(): Uint8Array<ArrayBuffer> {
@@ -743,15 +967,14 @@ class KeccakFixed implements Hash<KeccakFixed> {
   }
   destroy(): void {
     this.destroyed = true;
-    this.state.fill(0);
+    this.stateI32.fill(0);
   }
   _cloneInto(to?: KeccakFixed): KeccakFixed {
     const { blockLen, suffix, outputLen } = this;
     to ||= new KeccakFixed(blockLen, suffix, outputLen);
     to.blockLen = blockLen;
-    to.state32.set(this.state32);
+    to.stateI32.set(this.stateI32);
     to.pos = this.pos;
-    to.posOut = this.posOut;
     to.finished = this.finished;
     to.suffix = suffix;
     to.outputLen = outputLen;
@@ -764,21 +987,15 @@ const genKeccak = (suffix: number, blockLen: number, outputLen: number, info?: H
   const stateful = _createHasher(() => new KeccakFixed(blockLen, suffix, outputLen), info);
   // Fixed-output calls that fit in one rate block skip stateful sponge setup. Keep all scratch
   // inside this factory so SHAKE-only and raw-permutation bundles do not retain the path.
-  const buf = new ArrayBuffer(200);
-  const sharedState = new Uint8Array(buf);
-  const sharedState32 = new Uint32Array(buf);
-  const sharedStateI32 = new Int32Array(buf);
+  const sharedStateI32 = new Int32Array(50);
   let busy = false;
 
   const hashOneShot = (input: Uint8Array, len: number): Uint8Array<ArrayBuffer> => {
     const shared = !busy;
-    const b = shared ? buf : new ArrayBuffer(200);
-    const state = shared ? sharedState : new Uint8Array(b);
-    const state32 = shared ? sharedState32 : new Uint32Array(b);
-    const stateI32 = shared ? sharedStateI32 : new Int32Array(b);
+    const stateI32 = shared ? sharedStateI32 : new Int32Array(50);
     if (shared) busy = true;
     try {
-      return keccakOneShotCore(input, len, suffix, blockLen, outputLen, state, state32, stateI32);
+      return keccakOneShotCore(input, len, suffix, blockLen, outputLen, stateI32);
     } finally {
       for (let i = 0; i < 50; i++) stateI32[i] = 0;
       if (shared) busy = false;
@@ -912,9 +1129,13 @@ export type ShakeOpts = {
 };
 
 const genShake = (suffix: number, blockLen: number, outputLen: number, info: HashInfo = {}) =>
-  _createXOFHasher<Keccak, ShakeOpts>((opts: ShakeOpts = {}) => {
-    opts = checkOpts({}, opts, 'opts', ['dkLen']);
-    return new Keccak(blockLen, suffix, opts.dkLen === undefined ? outputLen : opts.dkLen, true);
+  _createXOFHasher<ResettableKeccak, ShakeOpts>((opts?: ShakeOpts) => {
+    let dkLen = outputLen;
+    if (opts !== undefined) {
+      opts = checkOpts({}, opts, 'opts', ['dkLen']);
+      if (opts.dkLen !== undefined) dkLen = opts.dkLen;
+    }
+    return new ResettableKeccak(blockLen, suffix, dkLen, true);
   }, info);
 
 /**
@@ -928,7 +1149,7 @@ const genShake = (suffix: number, blockLen: number, outputLen: number, info: Has
  * shake128(new Uint8Array([97, 98, 99]), { dkLen: 32 });
  * ```
  */
-export const shake128: CHashXOF<Keccak, ShakeOpts> =
+export const shake128: CHashXOF<ResettableKeccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 168, 16, /* @__PURE__ */ oidNist(0x0b));
 /**
@@ -942,7 +1163,7 @@ export const shake128: CHashXOF<Keccak, ShakeOpts> =
  * shake256(new Uint8Array([97, 98, 99]), { dkLen: 64 });
  * ```
  */
-export const shake256: CHashXOF<Keccak, ShakeOpts> =
+export const shake256: CHashXOF<ResettableKeccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 136, 32, /* @__PURE__ */ oidNist(0x0c));
 
@@ -957,7 +1178,7 @@ export const shake256: CHashXOF<Keccak, ShakeOpts> =
  * shake128_32(new Uint8Array([97, 98, 99]), { dkLen: 32 });
  * ```
  */
-export const shake128_32: CHashXOF<Keccak, ShakeOpts> =
+export const shake128_32: CHashXOF<ResettableKeccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 168, 32, /* @__PURE__ */ oidNist(0x0b));
 /**
@@ -971,6 +1192,6 @@ export const shake128_32: CHashXOF<Keccak, ShakeOpts> =
  * shake256_64(new Uint8Array([97, 98, 99]), { dkLen: 64 });
  * ```
  */
-export const shake256_64: CHashXOF<Keccak, ShakeOpts> =
+export const shake256_64: CHashXOF<ResettableKeccak, ShakeOpts> =
   /* @__PURE__ */
   genShake(0x1f, 136, 64, /* @__PURE__ */ oidNist(0x0c));

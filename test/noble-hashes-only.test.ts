@@ -14,6 +14,7 @@ import { _RIPEMD160, ripemd160 } from '../src/legacy.ts';
 import { pbkdf2, pbkdf2Async } from '../src/pbkdf2.ts';
 import { scrypt, scryptAsync } from '../src/scrypt.ts';
 import {
+  _KMAC,
   cshake128,
   keccakprg,
   kmac128,
@@ -25,6 +26,7 @@ import {
 import { _SHA256, sha224, sha256, sha384, sha512, sha512_224, sha512_256 } from '../src/sha2.ts';
 import {
   Keccak,
+  ResettableKeccak,
   keccak_224,
   keccak_256,
   keccak_384,
@@ -34,6 +36,7 @@ import {
   sha3_384,
   sha3_512,
   shake128,
+  shake256,
 } from '../src/sha3.ts';
 import { checkOpts, copyBytes, createHasher, hexToBytes, utf8ToBytes } from '../src/utils.ts';
 import * as webcrypto from '../src/webcrypto.ts';
@@ -550,6 +553,158 @@ describe('noble-hashes only', () => {
     }
     eql(sha3_256(outer), expectedOuter, 'shared state was not restored after an exception');
     throws(() => sha3_256({} as Uint8Array));
+  });
+  it('ResettableKeccak BI+LC-native state: reset, destroy, _cloneInto, XOF alignment, and subclasses', () => {
+    // 1. shake128/shake256 return ResettableKeccak (subclass of Keccak); Keccak itself has no reset().
+    const k = shake256.create().update(Uint8Array.of(1, 2, 3));
+    eql(k instanceof ResettableKeccak, true);
+    eql(k instanceof Keccak, true);
+    eql('reset' in new Keccak(136, 0x06, 32), false);
+    eql('reset' in cshake128.create(), false);
+    // destroy() must zero every byte (not leave LC -1 lanes) on both ResettableKeccak and KeccakFixed.
+    k.xof(32);
+    k.destroy();
+    eql((k as any).state, new Uint8Array(200));
+    throws(() => k.update(Uint8Array.of(1)), /destroyed/);
+    const kf = sha3_256.create().update(Uint8Array.of(1, 2, 3));
+    kf.digest();
+    eql((kf as any).stateI32, new Int32Array(50));
+
+    // 2. reset() restores LC-zero after update() or xofInto(), and rejects destroyed instances.
+    const r = shake128.create();
+    const out = new Uint8Array(504);
+    for (let i = 0; i < 4; i++) {
+      const seed = Uint8Array.from({ length: 34 }, (_, j) => (i * 37 + j * 13) & 255);
+      r.reset().update(seed).xofInto(out);
+      eql(out, shake128(seed, { dkLen: 504 }), `reset xof iter=${i}`);
+    }
+    // Partial update followed by reset() wipes absorbed prefix before next hash.
+    const seedA = Uint8Array.from({ length: 66 }, (_, j) => (j * 11 + 5) & 255);
+    const seedB = Uint8Array.from({ length: 66 }, (_, j) => (j * 23 + 9) & 255);
+    r.reset().update(seedA);
+    r.reset().update(seedB).xofInto(out);
+    eql(out, shake128(seedB, { dkLen: 504 }));
+    r.destroy();
+    throws(() => r.reset(), /destroyed/);
+    // digestInto() / digest() destroy the instance, so reset() must reject them too.
+    const dOut = new Uint8Array(32);
+    const rd = shake256.create();
+    rd.update(seedA).digestInto(dOut);
+    eql(dOut, shake256(seedA, { dkLen: 32 }));
+    eql((rd as any).state, new Uint8Array(200));
+    throws(() => rd.reset(), /destroyed/);
+
+    // Cross-class _cloneInto between standard Keccak and BI+LC ResettableKeccak must throw.
+    const plain = new Keccak(136, 0x1f, 32, true).update(seedA);
+    const resettable = shake256.create().update(seedB);
+    throws(() => plain._cloneInto(resettable), TypeError);
+    throws(() => resettable._cloneInto(plain as any), TypeError);
+    plain.destroy();
+    resettable.destroy();
+
+    // 3. Cached-prefix _cloneInto(tmp) reuse (SLH-DSA pattern) and unaligned XOF output views.
+    const pub = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+    const base = shake256.create().update(pub);
+    const tmp = shake256.create();
+    for (let off = 0; off < 4; off++) {
+      const addr = Uint8Array.from({ length: 32 }, (_, i) => (off * 17 + i) & 255);
+      const inp = Uint8Array.from({ length: 32 }, (_, i) => (off * 29 + i) & 255);
+      const full = new Uint8Array(96);
+      full.set(pub, 0);
+      full.set(addr, 32);
+      full.set(inp, 64);
+      const backing = new Uint8Array(840 + off + 3);
+      const view = backing.subarray(off, off + 840);
+      base._cloneInto(tmp).update(addr).update(inp).xofInto(view);
+      eql(view, shake256(full, { dkLen: 840 }), `prefix clone off=${off}`);
+    }
+    // Streaming multi-block xofInto across full-block and partial-block boundaries.
+    const streamMsg = Uint8Array.from({ length: 200 }, (_, i) => (i * 7 + 3) & 255);
+    const expectedStream = shake128(streamMsg, { dkLen: 1000 });
+    const sh = shake128.create().update(streamMsg);
+    const parts = [168, 168, 13, 336, 315];
+    const gathered = new Uint8Array(1000);
+    for (let i = 0, pos = 0; i < parts.length; i++) {
+      sh.xofInto(gathered.subarray(pos, pos + parts[i]));
+      pos += parts[i];
+    }
+    eql(gathered, expectedStream);
+    sh.destroy();
+    base.destroy();
+    tmp.destroy();
+
+    // 4. ResettableKeccak matches Keccak across odd blockLen, high-bit suffix, rounds, and suffix > 255.
+    const msg = Uint8Array.from({ length: 300 }, (_, i) => (i * 19 + 1) & 255);
+    for (const blockLen of [72, 136, 137, 168]) {
+      for (const suffix of [0x01, 0x06, 0x1f, 0x86, 0xff, 0x106]) {
+        for (const len of [0, 1, blockLen - 1, blockLen, blockLen + 1, 300]) {
+          const slice = msg.subarray(0, len);
+          eql(
+            new ResettableKeccak(blockLen, suffix, 32, true, 12).update(slice).digest(),
+            new Keccak(blockLen, suffix, 32, true, 12).update(slice).digest(),
+            `blockLen=${blockLen} suffix=${suffix} len=${len}`
+          );
+        }
+      }
+    }
+
+    // 5. Custom Keccak subclasses overriding keccak(), finish(), or replacing state32 stay on
+    // standard byte layout and match plain Keccak semantics.
+    class CustomKeccakPerm extends Keccak {
+      calls = 0;
+      protected keccak(): void {
+        this.calls++;
+        this.state[0] ^= 0x55;
+        super.keccak();
+      }
+    }
+    const ck1 = new CustomKeccakPerm(136, 0x06, 32).update(msg);
+    const ck2 = ck1._cloneInto(new CustomKeccakPerm(136, 0x06, 32)) as CustomKeccakPerm;
+    const ckOut1 = ck1.digest();
+    const ckOut2 = ck2.digest();
+    eql(ckOut1, ckOut2);
+    eql(ck1.calls, 3);
+    const tweaked = msg.slice();
+    tweaked[0] ^= 0x55;
+    eql(
+      new CustomKeccakPerm(136, 0x06, 32).update(msg.subarray(0, 10)).digest(),
+      sha3_256(tweaked.subarray(0, 10))
+    );
+
+    class CustomFinish extends Keccak {
+      protected finish(): void {
+        if (this.finished) return;
+        this.finished = true;
+        this.state[this.pos] ^= 0x06;
+        this.state[this.blockLen - 1] ^= 0x80;
+        this.keccak();
+      }
+    }
+    eql(new CustomFinish(136, 0x06, 32).update(msg).digest(), sha3_256(msg));
+
+    class ReplacedState extends Keccak {
+      constructor() {
+        super(136, 0x06, 32);
+        const buf = new ArrayBuffer(200);
+        this.state = new Uint8Array(buf);
+        this.state32 = new Uint32Array(buf);
+      }
+    }
+    eql(new ReplacedState().update(msg).digest(), sha3_256(msg));
+
+    const key = Uint8Array.from([1, 2, 3, 4]);
+    const refKmac = kmac128(key, msg.subarray(0, 20));
+    class CustomKmacFinish extends _KMAC {
+      protected finish(): void {
+        if (!this.finished) this.update(Uint8Array.of(128, 1));
+        if (this.finished) return;
+        this.finished = true;
+        this.state[this.pos] ^= this.suffix;
+        this.state[this.blockLen - 1] ^= 0x80;
+        this.keccak();
+      }
+    }
+    eql(new CustomKmacFinish(168, 16, false, key).update(msg.subarray(0, 20)).digest(), refKmac);
   });
   it('BLAKE2s default short one-shot path matches stateful hashing', () => {
     for (let len = 0; len <= 70; len++) {
