@@ -95,8 +95,6 @@ function sha256OneShotCore(
   // Native conversion avoids JSC int32-overflow OSR exits on bit-31 IV words.
   S.set(IV);
   for (let start = 0; ; start += 64) {
-    // W starts all-zero (wiped on every exit or freshly allocated); only clear before block 2.
-    if (start) for (let i = 0; i < 16; i++) W[i] = 0;
     // Message bytes inside this block: 0 when the second block holds only padding.
     const blockLen = Math.min(64, Math.max(0, len - start));
     let pos = 0;
@@ -108,6 +106,8 @@ function sha256OneShotCore(
         (input[offset + 2] << 8) |
         input[offset + 3];
     }
+    // Initialize every remaining padding word, even if a stateful call used W earlier.
+    for (let i = pos >>> 2; i < 16; i++) W[i] = 0;
     let word = 0;
     let shift = 24;
     for (; pos < blockLen; pos++, shift -= 8) word |= input[start + pos] << shift;

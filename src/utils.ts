@@ -391,6 +391,16 @@ export function u32(arr: TypedArray): Uint32Array<ArrayBuffer> {
 }
 
 /**
+ * Signed word view for SHA-3 and scrypt. Keep byte lengths full-width for large inputs.
+ * @param arr - source view with a four-byte-aligned offset
+ * @returns Signed view over the complete words in the source.
+ * @internal
+ */
+export function _i32(arr: TypedArray): Int32Array {
+  return new Int32Array(arr.buffer, arr.byteOffset, Math.floor(arr.byteLength / 4));
+}
+
+/**
  * Zeroizes typed arrays in place. Warning: JS provides no guarantees.
  * @param arrays - arrays to overwrite with zeros
  * @example
