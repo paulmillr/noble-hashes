@@ -24,6 +24,7 @@
     "check": "jsbt-check",
     "format": "prettier --write 'src/**/*.{js,ts}' 'test/**/*.{js,ts}'",
     "test": "node test/index.ts",
+    "test:diff": "node test/diff.test.ts",
     "test:dos": "node test/slow-dos.test.ts",
     "test:slow": "node test/slow-big.test.ts",
     "test:acvp": "node test/slow-acvp.test.ts",

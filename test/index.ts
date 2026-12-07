@@ -23,16 +23,19 @@ async function run() {
     import('./keccak.test.ts'),
     import('./async.test.ts'),
   ]);
-  const [{ test: kdf }, { executeKDFTests }, { test: clone }, { test: info }] = await Promise.all([
-    import('./kdf.test.ts'),
-    import('./generator.ts'),
-    import('./clone.test.ts'),
-    import('./info.test.ts'),
-  ]);
+  const [{ test: kdf }, { executeKDFTests }, { test: clone }, { test: info }, { test: webcrypto }] =
+    await Promise.all([
+      import('./kdf.test.ts'),
+      import('./generator.ts'),
+      import('./clone.test.ts'),
+      import('./info.test.ts'),
+      import('./webcrypto.test.ts'),
+    ]);
   // These modules register suites through top-level side effects. Their order must be stable when
   // jsbt replays this entrypoint in workers, so don't load them concurrently with Promise.all().
   await import('./eskdf.test.ts');
   await import('./noble-hashes-only.test.ts');
+  await import('./property.test.ts');
   await import('./u64.test.ts');
   await import('./utils.test.ts');
   init(variant, platform);
@@ -46,6 +49,7 @@ async function run() {
   asyncKdf(variant, platform);
   clone(variant, platform);
   info(variant, platform);
+  webcrypto(variant, platform);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
