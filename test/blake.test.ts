@@ -226,7 +226,14 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
 
     it('BLAKE2s: key', () => {
       for (const key of TYPE_TEST.bytes) {
-        throws(() => blake2s(data, { key }));
+        // A Proxy around a real Uint8Array passes isBytes() and fails later in the engine.
+        if (key?.isProxy) throws(() => blake2s(data, { key }));
+        // The type check must run before `.length` is read (null used to crash there).
+        else
+          throws(() => blake2s(data, { key }), {
+            name: 'TypeError',
+            message: /"key" expected Uint8Array/,
+          });
       }
       throws(() => blake2s(data, { key: new Uint8Array(33) }));
       throws(() => blake2s(data, { key: new Uint8Array(0) }));
@@ -234,7 +241,14 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
 
     it('BLAKE2b: key', () => {
       for (const key of TYPE_TEST.bytes) {
-        throws(() => blake2b(data, { key }));
+        // A Proxy around a real Uint8Array passes isBytes() and fails later in the engine.
+        if (key?.isProxy) throws(() => blake2b(data, { key }));
+        // The type check must run before `.length` is read (null used to crash there).
+        else
+          throws(() => blake2b(data, { key }), {
+            name: 'TypeError',
+            message: /"key" expected Uint8Array/,
+          });
       }
       throws(() => blake2b(data, { key: new Uint8Array(65) }));
       throws(() => blake2b(data, { key: new Uint8Array(0) }));

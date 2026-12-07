@@ -19,9 +19,16 @@ describe('eskdf', () => {
       }
     }
 
+    // The username is validated first, so a vector with both fields invalid never reaches the
+    // password checks: also pair each invalid field with a valid counterpart.
+    const validLen = (s: string) => s.length >= 8 && s.length <= 255;
     for (const v of vectors.derive_main_seed.invalid) {
       const { username, password } = v;
-      await rejects(() => eskdf(username, password));
+      await rejects(() => eskdf(username, password), /^Error: invalid (username|password)$/);
+      if (!validLen(username))
+        await rejects(() => eskdf(username, 'test2test'), /^Error: invalid username$/);
+      if (!validLen(password))
+        await rejects(() => eskdf('test@test.com', password), /^Error: invalid password$/);
     }
   });
 
