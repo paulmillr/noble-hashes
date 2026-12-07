@@ -2,7 +2,53 @@ name: Run tests
 on:
   - push
   - pull_request
+permissions:
+  contents: read
+# Inlined from jsbt v0.3.3 test-js.yml (c9a9f2cd), without coverage and lint.
 jobs:
-  test-js:
-    name: 'jsbt v0.3.3' # Should match commit below
-    uses: paulmillr/jsbt/.github/workflows/test-js.yml@c9a9f2cd6b4841aa3117b174e9ea468b1650e5ea
+  node:
+    name: Node v${{ matrix.node }}
+    runs-on: ubuntu-24.04-arm
+    env:
+      MSHOULD_FAST: 1
+    strategy:
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@1e31de5234b9f8995739874a8ce0492dc87873e2 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8f152de45cc393bb48ce5d89d36b731f54556e65 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+  bun:
+    name: Bun
+    runs-on: ubuntu-24.04-arm
+    env:
+      MSHOULD_FAST: 1
+    steps:
+      - uses: actions/checkout@1e31de5234b9f8995739874a8ce0492dc87873e2 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@4bc047ad259df6fc24a6c9b0f9a0cb08cf17fbe5 # v2.0.1
+        with:
+          bun-version: latest
+      - run: bun install
+      - run: bun run build
+      - run: bun run test:bun
+  deno:
+    name: Deno
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@1e31de5234b9f8995739874a8ce0492dc87873e2 # v4
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@909cc5acb0fdd60627fb858598759246509fa755 # v2.0.2
+        with:
+          deno-version: v2.x
+      - run: deno install
+      - run: deno task build
+      - run: deno task test:deno
