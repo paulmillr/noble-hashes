@@ -67,8 +67,12 @@ function checkBlake2Opts(
     throw new Error('"dkLen" must be 1..' + keyLen + ', got ' + outputLen);
   const { key, salt, personalization } = opts;
   // This API uses `undefined` for the RFC 7693 `kk = 0` case, so a provided key must be non-empty.
-  if (key !== undefined && (key.length < 1 || key.length > keyLen))
-    throw new Error('"key" expected to be undefined or of length=1..' + keyLen);
+  if (key !== undefined) {
+    // Validate the type before reading `.length`: null/number keys must get the abytes() error.
+    abytes(key, undefined, 'key');
+    if (key.length < 1 || key.length > keyLen)
+      throw new Error('"key" expected to be undefined or of length=1..' + keyLen);
+  }
   if (salt !== undefined) abytes(salt, saltLen, 'salt');
   if (personalization !== undefined) abytes(personalization, persLen, 'personalization');
 }
