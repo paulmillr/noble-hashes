@@ -73,7 +73,10 @@ export class BLAKE3 extends BLAKE2<BLAKE3> implements HashXOF<BLAKE3> {
     const hasContext = context !== undefined;
     if (key !== undefined) {
       if (hasContext) throw new Error('Only "key" or "context" can be specified at same time');
-      const k = toBytes(key).slice();
+      // Must be a real copy: IV is wiped in destroy() and viewed as u32.
+      // `.slice()` is not enough, because node.js Buffer#slice returns a view
+      // of the same memory, which zeroed user's key and threw on unaligned offsets.
+      const k = Uint8Array.from(toBytes(key));
       abytes(k, 32);
       this.IV = u32(k);
       swap32IfBE(this.IV);

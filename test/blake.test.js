@@ -275,6 +275,57 @@ describe('blake', () => {
       }
     });
 
+    should('not modify or alias key (Buffer)', () => {
+      if (typeof Buffer === 'undefined') return;
+      const { key, cases } = json('./vectors/blake3.json');
+      const v = cases.find((c) => c.input_len === 1023);
+      const msg = pattern(0xfa, v.input_len);
+      const exp = v.keyed_hash.slice(0, 64);
+      const keyBytes = utf8ToBytes(key);
+      // Buffer#slice returns view, not a copy: key was zeroed after first digest
+      const bkey = Buffer.from(keyBytes);
+      for (let i = 0; i < 3; i++) {
+        deepStrictEqual(bytesToHex(blake3(msg, { key: bkey })), exp, `one-shot ${i}`);
+        deepStrictEqual(Uint8Array.from(bkey), keyBytes, `key intact ${i}`);
+      }
+      // Two instances sharing same key: destroying first must not affect second
+      const h1 = blake3.create({ key: bkey });
+      const h2 = blake3.create({ key: bkey });
+      deepStrictEqual(bytesToHex(h1.update(msg).digest()), exp);
+      h1.destroy();
+      deepStrictEqual(bytesToHex(h2.update(msg).digest()), exp);
+      deepStrictEqual(Uint8Array.from(bkey), keyBytes);
+      // Mutating key after create must not change the result
+      const bkey2 = Buffer.from(keyBytes);
+      const h3 = blake3.create({ key: bkey2 });
+      bkey2.fill(0);
+      deepStrictEqual(bytesToHex(h3.update(msg).digest()), exp);
+    });
+
+    should('accept key at unaligned byteOffset (Buffer, Uint8Array)', () => {
+      const { key, cases } = json('./vectors/blake3.json');
+      const v = cases.find((c) => c.input_len === 1023);
+      const msg = pattern(0xfa, v.input_len);
+      const exp = v.keyed_hash.slice(0, 64);
+      const keyBytes = utf8ToBytes(key);
+      for (let offset = 0; offset < 8; offset++) {
+        const u8 = new Uint8Array(offset + 32 + 8).fill(0xee);
+        u8.set(keyBytes, offset);
+        const views = [u8.subarray(offset, offset + 32)];
+        if (typeof Buffer !== 'undefined') {
+          const buf = Buffer.from(u8.buffer);
+          views.push(buf.subarray(offset, offset + 32), buf.slice(offset, offset + 32));
+        }
+        for (const k of views) {
+          deepStrictEqual(bytesToHex(blake3(msg, { key: k })), exp, `offset ${offset}`);
+          deepStrictEqual(bytesToHex(blake3(msg, { key: k })), exp, `offset ${offset} (2nd)`);
+        }
+        const expParent = new Uint8Array(offset + 32 + 8).fill(0xee);
+        expParent.set(keyBytes, offset);
+        deepStrictEqual(u8, expParent, `parent intact, offset ${offset}`);
+      }
+    });
+
     should('XOF', () => {
       // XOF ok on xof instances
       blake3.create().xof(10);
