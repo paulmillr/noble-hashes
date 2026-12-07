@@ -133,12 +133,14 @@ export const hmac: WebHmacFn = /* @__PURE__ */ (() => {
     // importKey() resolves. Keep the wrapper's inputs stable across that await.
     const _message = copyBytes(message);
     try {
-      // WebCrypto keys can't be zeroized
+      // WebCrypto keys can't be zeroized.
+      // Explicit length: some runtimes read `length` from an inherited Object.prototype
+      // property even when it is an own `undefined`. Empty keys are rejected either way.
       // prettier-ignore
       const wkey = await crypto.importKey(
         'raw',
         key as BufferSource,
-        { name: 'HMAC', hash: hashName, length: undefined },
+        { name: 'HMAC', hash: hashName, length: key.length * 8 },
         false,
         ['sign']
       );
