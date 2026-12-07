@@ -17,7 +17,7 @@ import {
   tuplehash256xof,
   turboshake128,
   turboshake256,
-} from '../../sha3-addons.js';
+} from '../../esm/sha3-addons.js';
 import { EMPTY, pattern, times } from '../utils.js';
 const fromHex = (hex) => hexToBytes(hex.replace(/ |\n/gm, ''));
 
