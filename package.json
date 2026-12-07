@@ -1,6 +1,6 @@
 {
   "name": "@noble/hashes",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "Audited & minimal 0-dependency JS implementation of SHA, RIPEMD, BLAKE, HMAC, HKDF, PBKDF & Scrypt",
   "files": [
     "/*.js",
