@@ -30,6 +30,17 @@ const loadACVP = (name, gzip = true) => {
   return groups;
 };
 
+// SHAKE squeezes low bits first. The pinned SHAKE-1.0 vectors store them in place,
+// while the SP 800-185 vectors left-align the same bits in their last output byte.
+const prefix = (bytes: Uint8Array, bits: number, leftAligned = false) => {
+  const tail = bits % 8;
+  if (!tail) return bytes.subarray(0, bits / 8);
+  const out = bytes.slice(0, Math.ceil(bits / 8));
+  const i = out.length - 1;
+  out[i] = leftAligned ? out[i] >>> (8 - tail) : out[i] & ((1 << tail) - 1);
+  return out;
+};
+
 const MC = {
   sha2: {
     standard: (info, seed, fn, opts) => {
@@ -173,7 +184,7 @@ function run(variant: string, platform: any, isSlow = false, { describe, it } = 
     // sha3
     'SHA3-224': { lib: sha3_224, vector: 'SHA3-224-2.0', MC: MC.sha3 },
     'SHA3-256': { lib: sha3_256, vector: 'SHA3-256-2.0', MC: MC.sha3 },
-    // `stream`: output is an XOF prefix stream, so bit-length outputs can be checked on whole bytes.
+    // `stream`: a bit-length output is a prefix of the same XOF stream.
     'SHAKE-128': { lib: shake128, vector: 'SHAKE-128-1.0', MC: MC.shake, stream: true },
     'SHAKE-256': { lib: shake256, vector: 'SHAKE-256-1.0', MC: MC.shake, stream: true },
     'cSHAKE-128': { lib: cshake128, vector: 'cSHAKE-128-1.0', stream: true },
@@ -249,7 +260,7 @@ function run(variant: string, platform: any, isSlow = false, { describe, it } = 
           for (const t of tests) {
             if (t.ip.len % 8) continue; // we don't support less than bit input
             // Bit-length output: fixed-length modes encode L, so only an XOF prefix stream can be
-            // checked, on its whole bytes.
+            // checked by squeezing a whole number of bytes and taking the requested bits.
             const outBits = t.ip.outLen === undefined ? 0 : t.ip.outLen % 8;
             if (outBits && !(isStream && t.ip.md && !t.ip.tuple)) continue;
             const opts = {
@@ -286,8 +297,12 @@ function run(variant: string, platform: any, isSlow = false, { describe, it } = 
               check(h.digest(), hexToBytes(t.ip.md));
             } else if (t.ip.md) {
               const msg = hexToBytes(t.ip.msg);
-              const whole = t.ip.outLen === undefined ? undefined : t.ip.outLen >> 3;
-              check(fn(msg, opts).subarray(0, whole), hexToBytes(t.ip.md).subarray(0, whole));
+              const got = fn(msg, opts);
+              const expected = hexToBytes(t.ip.md);
+              if (outBits) {
+                const leftAligned = !name.startsWith('SHAKE-');
+                check(prefix(got, t.ip.outLen), prefix(expected, t.ip.outLen, leftAligned));
+              } else check(got, expected);
             } else {
               throw new Error('unexpected');
             }
@@ -314,12 +329,9 @@ function run(variant: string, platform: any, isSlow = false, { describe, it } = 
             if (t.ip.msgLen && t.ip.msgLen % 8) continue;
             if (t.ip.keyLen && t.ip.keyLen % 8) continue;
             // Bit-length MAC: fixed-length KMAC encodes L, so only KMACXOF (a prefix stream) can be
-            // checked, on its whole bytes.
+            // checked by truncating the byte output.
             const macBits = t.ip.macLen % 8;
             if (macBits && !info.ip.xof) continue;
-            // MVT vectors with testPassed=false carry a wrong MAC; with a partial last byte the
-            // difference may sit in the bits we cannot compare.
-            if (t.ip.testPassed === false && macBits) continue;
             const msg = hexToBytes(t.ip.msg);
             const key = hexToBytes(t.ip.key);
             const fn = info.ip.xof ? xof : lib;
@@ -333,9 +345,8 @@ function run(variant: string, platform: any, isSlow = false, { describe, it } = 
               dkLen: Math.ceil(t.ip.macLen / 8),
             };
             const res = hash ? fn(hash, key, msg, opts) : fn(key, msg, opts);
-            const whole = t.ip.macLen >> 3;
-            const got = res.subarray(0, whole);
-            const exp = hexToBytes(t.ip.mac).subarray(0, whole);
+            const got = prefix(res, t.ip.macLen);
+            const exp = prefix(hexToBytes(t.ip.mac), t.ip.macLen, true);
             // This library exposes MAC generation, not verification: a negative vector passes
             // when the generated MAC differs from the vector's wrong one.
             if (t.ip.testPassed === false) eql(bytesToHex(got) === bytesToHex(exp), false);
