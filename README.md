@@ -211,7 +211,8 @@ const scr3 = await scryptAsync(Uint8Array.from([1, 2, 3]), Uint8Array.from([4, 5
 ```ts
 import { argon2d, argon2i, argon2id } from '@noble/hashes/argon2.js';
 // Defaults to t=3, m=1GiB (specified in KiB), p=1, and a 1GiB maxmem limit.
-const arg1 = argon2id('password', 'saltsalt');
+// Lower params (OWASP minimum: 19 MiB, 2 iterations) trade security for speed.
+const arg1 = argon2id('password', 'saltsalt', { t: 2, m: 19456, p: 1 });
 ```
 
 Argon2 checks the rounded working matrix and tag separately against `maxmem`. The PBKDF2,
