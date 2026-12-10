@@ -26,7 +26,7 @@ compression, whose single round body reads message words through `BSIGMA`. It ve
 SIGMA rows; run it with `--check` to ensure the generator, `BSIGMA`, and `src/blake2.ts` stay in sync.
 
 `unrolled-sha3.js` generates the current bit-interleaved, parity-split, 6-lane-complemented
-Keccak-p[1600] permutation (`keccakP1600BI`, two rounds per loop iteration as two textually
+Keccak-p[1600] permutation (`_keccakP1600BI`, two rounds per loop iteration as two textually
 identical bodies, early parity) and the load-time bit-interleaved Iota loop. It derives and
 verifies the FIPS 202 Iota, Rho, and Pi schedules; run it with `--check` to ensure the generator
 and `src/sha3.ts` stay in sync.

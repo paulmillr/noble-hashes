@@ -110,6 +110,7 @@ const fromHex = (hex) => (hex ? hexToBytes(hex.replace(/ |\n/gm, '')) : EMPTY);
 const BT = { describe, it };
 export function test(variant: string, platform: any, { describe, it } = BT) {
   const {
+    _keccakP1600BI,
     cshake128,
     cshake256,
     Keccak,
@@ -579,6 +580,57 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
           keccakP(state, rounds);
           eql(state, expected, `rounds=${rounds} sample=${sample}`);
         }
+      }
+    });
+
+    it('_keccakP1600BI matches keccakP with caller-owned scratch for rounds 1..24', () => {
+      if (!_keccakP1600BI) return;
+      const LC_MASK = 0x424182;
+      const unshuffle32 = (x: number): number => {
+        let t = (x ^ (x >>> 1)) & 0x22222222;
+        x ^= t ^ (t << 1);
+        t = (x ^ (x >>> 2)) & 0x0c0c0c0c;
+        x ^= t ^ (t << 2);
+        t = (x ^ (x >>> 4)) & 0x00f000f0;
+        x ^= t ^ (t << 4);
+        t = (x ^ (x >>> 8)) & 0x0000ff00;
+        return x ^ t ^ (t << 8);
+      };
+      const shuffle32 = (x: number): number => {
+        let t = (x ^ (x >>> 8)) & 0x0000ff00;
+        x ^= t ^ (t << 8);
+        t = (x ^ (x >>> 4)) & 0x00f000f0;
+        x ^= t ^ (t << 4);
+        t = (x ^ (x >>> 2)) & 0x0c0c0c0c;
+        x ^= t ^ (t << 2);
+        t = (x ^ (x >>> 1)) & 0x22222222;
+        return x ^ t ^ (t << 1);
+      };
+      const s = new Int32Array(50);
+      const t = new Int32Array(50);
+      for (const rounds of [1, 2, 12, 13, 23, 24]) {
+        const ref = Uint32Array.from(
+          { length: 50 },
+          (_, i) => Math.imul(i + 3, 0x9e3779b1 ^ rounds) >>> 0
+        );
+        for (let lane = 0; lane < 25; lane++) {
+          const lo = unshuffle32(ref[lane * 2]);
+          const hi = unshuffle32(ref[lane * 2 + 1]);
+          const m = (LC_MASK >>> lane) & 1 ? -1 : 0;
+          s[lane * 2] = ((lo & 0xffff) | (hi << 16)) ^ m;
+          s[lane * 2 + 1] = ((lo >>> 16) | (hi & 0xffff0000)) ^ m;
+        }
+        _keccakP1600BI(s, t, rounds);
+        const got = new Uint32Array(50);
+        for (let lane = 0; lane < 25; lane++) {
+          const m = (LC_MASK >>> lane) & 1 ? -1 : 0;
+          const ev = s[lane * 2] ^ m;
+          const od = s[lane * 2 + 1] ^ m;
+          got[lane * 2] = shuffle32((ev & 0xffff) | (od << 16)) >>> 0;
+          got[lane * 2 + 1] = shuffle32((ev >>> 16) | (od & 0xffff0000)) >>> 0;
+        }
+        keccakP(ref, rounds);
+        eql(got, ref, `_keccakP1600BI rounds=${rounds}`);
       }
     });
 
