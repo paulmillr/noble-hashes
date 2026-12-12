@@ -336,12 +336,13 @@ function toBI(s: Int32Array, words: number): void {
   }
 }
 
-function fromBI(s: Int32Array, words: number): void {
+// `dst` may be `src`: both words of a lane are read before either is written.
+function fromBI(src: Int32Array, dst: Int32Array, words: number): void {
   for (let i = 0; i < words; i += 2) {
-    const ev = s[i];
-    const od = s[i + 1];
-    s[i] = shuffle32((ev & 0xffff) | (od << 16));
-    s[i + 1] = shuffle32((ev >>> 16) | (od & 0xffff0000));
+    const ev = src[i];
+    const od = src[i + 1];
+    dst[i] = shuffle32((ev & 0xffff) | (od << 16));
+    dst[i + 1] = shuffle32((ev >>> 16) | (od & 0xffff0000));
   }
 }
 
@@ -370,7 +371,7 @@ function keccakP1600(s: Int32Array, rounds: number): void {
   flipLC(s);
   keccakP1600BI(s, rounds);
   flipLC(s);
-  fromBI(s, 50);
+  fromBI(s, s, 50);
   wipeScratch();
 }
 
@@ -397,7 +398,7 @@ function absorbBlocksBI(
     keccakP1600BI(s, rounds);
   }
   flipLC(s);
-  fromBI(s, 50);
+  fromBI(s, s, 50);
   wipeScratch();
 }
 
@@ -428,6 +429,98 @@ export function keccakP(s: Uint32Array, rounds: number = 24): void {
   if (s.length !== 50) throw new RangeError('"s" expected Uint32Array(50), got length=' + s.length);
   checkRounds(rounds);
   keccakP1600(_i32(s), rounds);
+}
+
+const checkBIWords = (words: number): void => {
+  anumber(words, 'words');
+  if (words < 0 || words > 50 || words % 2 !== 0)
+    throw new Error('"words" expected even integer 0..50');
+};
+const checkBIState = (s: Int32Array, name: string, words: number): void => {
+  if (!(s instanceof Int32Array))
+    throw new TypeError('"' + name + '" expected Int32Array, got type=' + typeof s);
+  if (s.length < words)
+    throw new RangeError(
+      '"' + name + '" expected Int32Array(' + words + '+), got length=' + s.length
+    );
+};
+
+/**
+ * Converts the first `words` words of a Keccak state, in `keccakP` word order, into the
+ * bit-interleaved form that {@link keccakPBI} permutes. In place. Two words make one 64-bit
+ * lane, so `words` is even; capacity lanes that are never read or written need no conversion.
+ * @param s - Int32Array view of the state (`new Int32Array(state.buffer)`), at least `words` long
+ * @param words - number of words to convert, even, 0..50 (default 50: the whole state)
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
+ * @throws If `words` is odd or outside `0..50`. {@link Error}
+ * @example
+ * Interleave the 42 rate words of a SHAKE128 state.
+ * ```ts
+ * keccakToBI(new Int32Array(50), 42);
+ * ```
+ */
+export function keccakToBI(s: Int32Array, words: number = 50): void {
+  checkBIWords(words);
+  checkBIState(s, 's', words);
+  toBI(s, words);
+}
+
+/**
+ * Converts the first `words` bit-interleaved words of `src` back into `keccakP` word order,
+ * writing them to `dst`, which may be `src` itself. Squeezing never changes the state, so a sponge
+ * can read its rate lanes into a separate buffer and keep `src` interleaved for the next
+ * {@link keccakPBI}.
+ * @param src - bit-interleaved state, at least `words` long
+ * @param dst - destination, at least `words` long; `src` itself converts in place
+ * @param words - number of words to convert, even, 0..50 (default 50: the whole state)
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
+ * @throws If `words` is odd or outside `0..50`. {@link Error}
+ * @example
+ * Read the 168-byte SHAKE128 rate out of an interleaved state.
+ * ```ts
+ * const block = new Int32Array(42);
+ * keccakFromBI(new Int32Array(50), block, 42);
+ * ```
+ */
+export function keccakFromBI(src: Int32Array, dst: Int32Array, words: number = 50): void {
+  checkBIWords(words);
+  checkBIState(src, 'src', words);
+  checkBIState(dst, 'dst', words);
+  fromBI(src, dst, words);
+}
+
+/**
+ * {@link keccakP} on a state kept in bit-interleaved form. `keccakP` converts all 50 words into
+ * that form and back on every call. A caller that runs the sponge itself, one permutation per
+ * call, can instead convert once with {@link keccakToBI}, permute with this function, and read
+ * only the rate lanes it needs with {@link keccakFromBI}: about a third of each permutation's cost
+ * goes away. Lane complementation and scratch wiping stay internal, so between calls `s` holds
+ * plain bit-interleaved state.
+ * @param s - Int32Array(50) state in bit-interleaved form
+ * @param rounds - number of rounds to execute
+ * @throws On wrong argument types. {@link TypeError}
+ * @throws On wrong argument ranges or values. {@link RangeError}
+ * @throws If `rounds` is outside the supported `1..24` range. {@link Error}
+ * @example
+ * SHAKE128 squeeze with the state interleaved between permutations.
+ * ```ts
+ * const s = new Int32Array(50); // absorbed and padded, in keccakP word order
+ * keccakToBI(s);
+ * const block = new Int32Array(42); // 168-byte rate
+ * keccakPBI(s);
+ * keccakFromBI(s, block, 42); // `s` stays interleaved for the next keccakPBI
+ * ```
+ */
+export function keccakPBI(s: Int32Array, rounds: number = 24): void {
+  checkBIState(s, 's', 50);
+  if (s.length !== 50) throw new RangeError('"s" expected Int32Array(50), got length=' + s.length);
+  checkRounds(rounds);
+  flipLC(s);
+  keccakP1600BI(s, rounds);
+  flipLC(s);
+  wipeScratch();
 }
 
 /**
@@ -653,7 +746,7 @@ function keccakOneShotCore(
   flipLC(stateI32);
   keccakP1600BI(stateI32, 24);
   flipLC(stateI32);
-  fromBI(stateI32, ((outputLen + 7) >>> 3) << 1);
+  fromBI(stateI32, stateI32, ((outputLen + 7) >>> 3) << 1);
   swap32IfBE(state32);
   wipeScratch();
   const out = new Uint8Array(outputLen);
