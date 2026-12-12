@@ -113,7 +113,10 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
     cshake128,
     cshake256,
     Keccak,
+    keccakFromBI,
     keccakP,
+    keccakPBI,
+    keccakToBI,
     keccak_224,
     keccak_256,
     keccak_384,
@@ -580,6 +583,77 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
           eql(state, expected, `rounds=${rounds} sample=${sample}`);
         }
       }
+    });
+
+    it('keccakPBI: matches keccakP through keccakToBI / keccakFromBI for every round count', () => {
+      for (let rounds = 1; rounds <= 24; rounds++) {
+        const state = Uint32Array.from(
+          { length: 50 },
+          (_, i) => Math.imul(i + 7, 0x9e3779b1 ^ rounds) >>> 0
+        );
+        const expected = state.slice();
+        keccakP(expected, rounds);
+        const bi = new Int32Array(state.buffer.slice(0));
+        keccakToBI(bi);
+        keccakPBI(bi, rounds);
+        keccakFromBI(bi, bi);
+        eql(new Uint32Array(bi.buffer), expected, `rounds=${rounds}`);
+      }
+    });
+
+    it('keccakToBI / keccakFromBI: partial word ranges, separate destination, aliasing', () => {
+      const state = Int32Array.from({ length: 50 }, (_, i) => Math.imul(i + 1, 0x85ebca6b) | 0);
+      for (const words of [0, 2, 34, 42, 50]) {
+        const bi = state.slice();
+        keccakToBI(bi, words);
+        eql(bi.subarray(words), state.subarray(words), `tail untouched words=${words}`);
+        if (words > 0) throws(() => eql(bi.subarray(0, words), state.subarray(0, words)));
+        const dst = new Int32Array(50).fill(-1);
+        const before = bi.slice();
+        keccakFromBI(bi, dst, words);
+        eql(bi, before, `src untouched words=${words}`);
+        eql(dst.subarray(0, words), state.subarray(0, words), `dst words=${words}`);
+        eql(dst.subarray(words), new Int32Array(50 - words).fill(-1), `dst tail words=${words}`);
+        keccakFromBI(bi, bi, words);
+        eql(bi, state, `aliasing round-trip words=${words}`);
+      }
+    });
+
+    it('keccakPBI: SHAKE128 squeeze on an interleaved state matches shake128', () => {
+      const msg = Uint8Array.from({ length: 100 }, (_, i) => (i * 0x9e + 7) & 0xff);
+      const state = new Uint8Array(200);
+      state.set(msg);
+      state[msg.length] ^= 0x1f;
+      state[167] ^= 0x80;
+      swap32IfBE(u32(state));
+      const s = new Int32Array(state.buffer);
+      keccakToBI(s);
+      const block = new Uint8Array(168);
+      const block32 = new Int32Array(block.buffer);
+      const out = new Uint8Array(168 * 3);
+      for (let b = 0; b < 3; b++) {
+        keccakPBI(s);
+        keccakFromBI(s, block32, 42);
+        swap32IfBE(u32(block));
+        out.set(block, b * 168);
+      }
+      eql(out, shake128(msg, { dkLen: out.length }));
+    });
+
+    it('keccakPBI / keccakToBI / keccakFromBI: validate arguments', () => {
+      for (const state of [new Uint32Array(50), new Int32Array(49), new Int32Array(51), []])
+        throws(() => keccakPBI(state as Int32Array));
+      for (const rounds of [-1, 0, 1.5, 25, Number.NaN])
+        throws(() => keccakPBI(new Int32Array(50), rounds));
+      for (const words of [-2, 1, 51, 52, 1.5, Number.NaN]) {
+        throws(() => keccakToBI(new Int32Array(50), words));
+        throws(() => keccakFromBI(new Int32Array(50), new Int32Array(50), words));
+      }
+      throws(() => keccakToBI(new Int32Array(40), 42));
+      throws(() => keccakToBI(new Uint32Array(50) as unknown as Int32Array));
+      throws(() => keccakFromBI(new Int32Array(50), new Int32Array(40), 42));
+      throws(() => keccakFromBI(new Uint32Array(50) as unknown as Int32Array, new Int32Array(50)));
+      keccakToBI(new Int32Array(60), 50); // longer views are fine for conversions
     });
 
     it('Keccak padding matches byte-level pad10*1 reference', () => {
