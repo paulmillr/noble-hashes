@@ -4,9 +4,8 @@ Audited & minimal JS implementation of hash functions, MACs and KDFs.
 
 - 🔒 [**Audited**](#security) by an independent security firm
 - 🪶 Minimal: 2.7KB (gzipped) sha256, unused code is excluded from your builds
-- 🏎 Fast: hand-optimized for caveats of JS engines
-- 🔍 Reliable: chained / ACVP tests ensure correctness
-- 🔁 Reproducible generated hot loops: compact generators and differential tests keep them auditable
+- 🏎 Fast: up to 1GB/s on large inputs
+- 🔍 Reliable: differential tests & ACVP vectors, hot loops are generated reproducibly
 - 🦘 Includes SHA, RIPEMD, BLAKE, HMAC, HKDF, PBKDF, Scrypt, Argon2
 
 The library's initial development was funded by [Ethereum Foundation](https://ethereum.org/).
@@ -33,7 +32,6 @@ The library's initial development was funded by [Ethereum Foundation](https://et
 
 We support all major platforms and runtimes.
 For React Native, you may need a [polyfill for getRandomValues](https://github.com/LinusU/react-native-get-random-values).
-A standalone file [noble-hashes.js](https://github.com/paulmillr/noble-hashes/releases) is also available.
 
 ```js
 // import * from '@noble/hashes'; // Error: use sub-imports, to ensure small app size
@@ -295,48 +293,39 @@ The library has been audited:
   - Scope: everything, besides `blake3`, `sha3-addons`, `sha1` and `argon2`, which have not been audited
   - The audit has been funded by [Ethereum Foundation](https://ethereum.org/en/) with help of [Nomic Labs](https://nomiclabs.io)
 
-We've started regular AI-assisted self-audits in Apr 2026.
-
-It is tested against official (ACVP / KAT) vectors, cross-library chained hashing,
-sliding-window length sweeps and property-based tests (fast-check),
-and is being fuzzed in CI.
-
-If you see anything unusual: investigate and report.
+Since 2.5.0, it's being scanned by [Anthropic OSS Scanner](https://github.com/anthropics/oss-scanner).
 
 ### Constant-timeness
 
-We're targetting algorithmic constant time. _JIT-compiler_ and _Garbage Collector_ make "constant time"
-extremely hard to achieve [timing attack](https://en.wikipedia.org/wiki/Timing_attack) resistance
-in a scripting language. Which means _any other JS library can't have
-constant-timeness_. Even statically typed Rust, a language without GC,
-[makes it harder to achieve constant-time](https://www.chosenplaintext.ca/open-source/rust-timing-shield/security)
-for some cases. If your goal is absolute security, don't use any JS lib — including bindings to native ones.
-Use low-level libraries & languages.
+We're targeting algorithmic constant time. In JavaScript, the JIT compiler
+(and, to a lesser degree, the garbage collector) make it impossible to *guarantee*
+[timing attack](https://en.wikipedia.org/wiki/Timing_attack) resistance:
+the engine may introduce secret-dependent branches or representation changes
+regardless of how the source is written. This applies to every pure-JS
+implementation, including this one. Even compiled languages without GC, such as Rust,
+[can have constant-time code undone by the optimizer](https://www.chosenplaintext.ca/open-source/rust-timing-shield/security).
+If you need strong side-channel guarantees, use audited native implementations
+and keep in mind that JS cannot reliably zeroize secrets in memory.
 
 ### Memory dumping
 
 The library shares state buffers between hash function calls. Library-owned working buffers are
 zeroed after use, including mutable UTF-8 copies created from password-KDF string inputs.
-However, if an attacker can read application memory, you are doomed in any case:
 
-- JS strings are immutable and can't be overwritten with zeros — e.g. a password passed
-  to `scrypt(password, salt)` as a string stays in memory
-- Inputs & outputs are re-used across the application and stay in file buffers / memory anyway
-- `await anything()` writes all internal variables (including numbers) to memory, with no
-  guarantee of when they get overwritten — plenty of time for an attacker to read them
+Use low-level languages instead of JS / WASM if your goal is absolute security.
+JS strings are immutable and can't be zeroized. `Uint8Array.fill(0)` isn't
+guaranteed to erase anything, and `await` keeps local variables in memory for an unknown
+time. So secrets may stay in memory longer than expected. But an attacker who can read
+process memory has already won, and proving that secrets are erased would take
+memory-dump tests in every runtime.
 
 ### Supply chain security
 
-- **Commits** are signed with PGP keys to prevent forgery. Be sure to verify the commit signatures
-- **Releases** are made transparently through token-less GitHub CI and Trusted Publishing. Be sure to verify the [provenance logs](https://docs.npmjs.com/generating-provenance-statements) for authenticity.
+- **Commits** are signed with PGP keys to prevent forgery.
+- **Releases** are made transparently through token-less GitHub CI and Trusted Publishing.
 - **Rare releasing** is practiced to minimize the need for re-audits by end-users.
-- **Dependencies** are minimized, strictly pinned, and changes are checked with npm-diff.
+- **Dependencies** are minimized and strictly pinned to reduce supply-chain risk.
 - **Dev dependencies** are excluded from end-user installs; they’re only used for development and build steps.
-
-For this package, there are 0 dependencies; and a few dev dependencies:
-
-- jsbt contains helpers for building, benchmarking & testing secure JS apps. It is developed by the same author
-- prettier, fast-check and typescript are used for code quality / test generation / ts compilation
 
 ### Randomness
 
