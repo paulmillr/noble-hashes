@@ -16,7 +16,6 @@ The library's initial development was funded by [Ethereum Foundation](https://et
 > **noble cryptography** — high-security, easily auditable set of contained cryptographic libraries and tools.
 
 - Zero or minimal dependencies
-- Highly readable TypeScript / JS code
 - PGP-signed releases and transparent NPM builds
 - All libraries:
   [ciphers](https://github.com/paulmillr/noble-ciphers),
@@ -24,8 +23,7 @@ The library's initial development was funded by [Ethereum Foundation](https://et
   [hashes](https://github.com/paulmillr/noble-hashes),
   [post-quantum](https://github.com/paulmillr/noble-post-quantum),
   5kb [secp256k1](https://github.com/paulmillr/noble-secp256k1) /
-  [ed25519](https://github.com/paulmillr/noble-ed25519)
-- WASM version: [awasm-noble](https://github.com/paulmillr/awasm-noble)
+  [ed25519](https://github.com/paulmillr/noble-ed25519), wasm [awasm-noble](https://github.com/paulmillr/awasm-noble)
 - [Check out the homepage](https://paulmillr.com/noble/)
   for reading resources, documentation, and apps built with noble
 
@@ -211,8 +209,7 @@ const scr3 = await scryptAsync(Uint8Array.from([1, 2, 3]), Uint8Array.from([4, 5
 ```ts
 import { argon2d, argon2i, argon2id } from '@noble/hashes/argon2.js';
 // Defaults to t=3, m=1GiB (specified in KiB), p=1, and a 1GiB maxmem limit.
-// Lower params (OWASP minimum: 19 MiB, 2 iterations) trade security for speed.
-const arg1 = argon2id('password', 'saltsalt', { t: 2, m: 19456, p: 1 });
+const arg1 = argon2id('password', 'saltsalt');
 ```
 
 Argon2 checks the rounded working matrix and tag separately against `maxmem`. The PBKDF2,
