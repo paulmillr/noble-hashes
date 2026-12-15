@@ -411,7 +411,7 @@ export class _BLAKE3 extends _BLAKE2<_BLAKE3, Int32Array> implements HashXOF<_BL
     abytes(out);
     this.finish();
     const { blockLen, bufferOut } = this;
-    for (let pos = 0, len = out.length; pos < len;) {
+    for (let pos = 0, len = out.length; pos < len; ) {
       if (this.posOut >= blockLen) this.b2CompressOut();
       const take = Math.min(blockLen - this.posOut, len - pos);
       if (this.posOut === 0 && take === blockLen) out.set(bufferOut, pos);

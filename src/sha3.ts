@@ -528,7 +528,7 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     const blockLen32 = blockLen >>> 2;
     const dataI32 = canUseI32 && len >= blockLen ? _i32(data) : undefined;
     const canBatchBI = isLE && blockLen % 8 === 0 && this.keccak === Keccak.prototype.keccak;
-    for (let pos = 0; pos < len;) {
+    for (let pos = 0; pos < len; ) {
       if (dataI32 !== undefined && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
         if (this.stateI32Src !== state32) {
           this.stateI32 = _i32(state32);
@@ -578,7 +578,7 @@ export class Keccak implements Hash<Keccak>, HashXOF<Keccak> {
     this.finish();
     const bufferOut = this.state;
     const { blockLen } = this;
-    for (let pos = 0, len = length ?? out.length; pos < len;) {
+    for (let pos = 0, len = length ?? out.length; pos < len; ) {
       if (this.posOut >= blockLen) this.keccak();
       const take = Math.min(blockLen - this.posOut, len - pos);
       setBytes.call(out, bufferOut.subarray(this.posOut, this.posOut + take), pos);
@@ -711,7 +711,7 @@ class KeccakFixed implements Hash<KeccakFixed> {
     const len = data.length;
     const blockLen32 = blockLen >>> 2;
     const dataI32 = data.byteOffset % 4 === 0 && len >= blockLen ? _i32(data) : undefined;
-    for (let pos = 0; pos < len;) {
+    for (let pos = 0; pos < len; ) {
       if (dataI32 !== undefined && this.pos === 0 && pos % 4 === 0 && len - pos >= blockLen) {
         const blocks = Math.floor((len - pos) / blockLen);
         if (isLE && blocks >= 2) {

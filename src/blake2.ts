@@ -81,7 +81,8 @@ function checkBlake2Opts(
 export abstract class _BLAKE2<
   T extends _BLAKE2<T, any>,
   W extends Uint32Array | Int32Array = Uint32Array,
-> implements Hash<T> {
+> implements Hash<T>
+{
   protected abstract compress(msg: W, offset: number, isLast: boolean): void;
   protected abstract get(): number[];
   abstract destroy(): void;
@@ -117,7 +118,7 @@ export abstract class _BLAKE2<
     const len = data.length;
     const offset = data.byteOffset;
     const buf = data.buffer;
-    for (let pos = 0; pos < len;) {
+    for (let pos = 0; pos < len; ) {
       // If buffer is full and we still have input (don't process last block, same as blake2s)
       if (this.pos === blockLen) {
         swapWordsIfBE(buffer32);

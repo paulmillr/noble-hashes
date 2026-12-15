@@ -665,7 +665,7 @@ export function test(variant: string, platform: any, { describe, it } = BT) {
           perm();
         }
         const out = new Uint8Array(outLen);
-        for (let pos = 0; pos < outLen;) {
+        for (let pos = 0; pos < outLen; ) {
           const take = Math.min(blockLen, outLen - pos);
           out.set(state.subarray(0, take), pos);
           pos += take;

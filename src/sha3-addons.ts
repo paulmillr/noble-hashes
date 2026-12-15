@@ -551,7 +551,7 @@ export class _ParallelHash extends Keccak implements HashXOF<_ParallelHash> {
     aexists(this);
     abytes(data);
     const { chunkLen, leafCons } = this;
-    for (let pos = 0, len = data.length; pos < len;) {
+    for (let pos = 0, len = data.length; pos < len; ) {
       if (this.chunkPos == chunkLen || !this.leafHash) {
         if (this.leafHash) this.flushLeaf();
         // Clone a pristine template instead of re-running the constructor;
@@ -855,7 +855,7 @@ export class _KangarooTwelve extends Keccak implements HashXOF<_KangarooTwelve> 
     aexists(this);
     abytes(data);
     const { chunkLen, blockLen, leafLen, rounds } = this;
-    for (let pos = 0, len = data.length; pos < len;) {
+    for (let pos = 0, len = data.length; pos < len; ) {
       if (this.chunkPos == chunkLen) {
         if (this.leafHash) this.flushLeaf();
         else {
