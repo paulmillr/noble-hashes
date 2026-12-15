@@ -30,9 +30,6 @@ The library's initial development was funded by [Ethereum Foundation](https://et
 
 > `npm install @noble/hashes`
 
-We support all major platforms and runtimes.
-For React Native, you may need a [polyfill for getRandomValues](https://github.com/LinusU/react-native-get-random-values).
-
 ```js
 // import * from '@noble/hashes'; // Error: use sub-imports, to ensure small app size
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -48,7 +45,7 @@ const hash = sha256(Uint8Array.from([0xca, 0xfe, 0x01, 0x23]));
 - KDFs: [hkdf](#hkdf) | [pbkdf2](#pbkdf2) | [scrypt](#scrypt) | [argon2](#argon2) | [eskdf](#eskdf)
 - [webcrypto: friendly wrapper](#webcrypto-friendly-wrapper)
 - [utils](#utils)
-- [Security](#security) | [Speed](#speed) | [Contributing & testing](#contributing--testing) | [License](#license)
+- [Security](#security) | [Speed](#speed) | [License](#license)
 
 ### Implementations
 
@@ -286,12 +283,10 @@ console.log(toHex(randomBytes(32)));
 
 ## Security
 
-The library has been audited:
+The library has been audited at version 1.0.0, in Jan 2022, independently, by [Cure53](https://cure53.de).
 
-- at version 1.0.0, in Jan 2022, independently, by [Cure53](https://cure53.de)
-  - PDFs: [website](https://cure53.de/pentest-report_hashing-libs.pdf), [in-repo](./audit/2022-01-05-cure53-audit-nbl2.pdf)
-  - Scope: everything, besides `blake3`, `sha3-addons`, `sha1` and `argon2`, which have not been audited
-  - The audit has been funded by [Ethereum Foundation](https://ethereum.org/en/) with help of [Nomic Labs](https://nomiclabs.io)
+- PDFs: [website](https://cure53.de/pentest-report_hashing-libs.pdf), [in-repo](./audit/2022-01-05-cure53-audit-nbl2.pdf)
+- The audit has been funded by [Ethereum Foundation](https://ethereum.org/en/) with help of [Nomic Labs](https://nomiclabs.io)
 
 Since 2.5.0, it's being scanned by [Anthropic OSS Scanner](https://github.com/anthropics/oss-scanner).
 
@@ -311,8 +306,6 @@ and keep in mind that JS cannot reliably zeroize secrets in memory.
 
 The library shares state buffers between hash function calls. Library-owned working buffers are
 zeroed after use, including mutable UTF-8 copies created from password-KDF string inputs.
-
-Use low-level languages instead of JS / WASM if your goal is absolute security.
 JS strings are immutable and can't be zeroized. `Uint8Array.fill(0)` isn't
 guaranteed to erase anything, and `await` keeps local variables in memory for an unknown
 time. So secrets may stay in memory longer than expected. But an attacker who can read
@@ -335,59 +328,45 @@ which is considered a cryptographically secure PRNG.
 
 Browsers have had weaknesses in the past - and could again - but implementing a userspace CSPRNG is even worse, as there’s no reliable userspace source of high-quality entropy.
 
-### Quantum computers
+### Testing
 
-Cryptographically relevant quantum computer, if built, will allow to
-utilize Grover's algorithm to break hashes in 2^n/2 operations, instead of 2^n.
+`npm install && npm run build && npm test` builds the code and runs the main suite.
 
-This means SHA256 should be replaced with SHA512, SHA3-256 with SHA3-512, SHAKE128 with SHAKE256 etc.
+- **Reference vectors:** NIST CAVP/ACVP (SHA2, SHA3, SHAKE, cSHAKE, KMAC, TupleHash,
+  ParallelHash, HMAC, PBKDF), Keccak team KATs, official BLAKE2 / BLAKE3 vectors,
+  RFC 4231 / 5869 / 2898 / 7914 / 9106 / 9861 for HMAC, HKDF, PBKDF2, scrypt, Argon2,
+  KangarooTwelve & TurboSHAKE
+- **Daily coverage-guided fuzzing:** every day,
+  [noblefuzz](https://github.com/paulmillr/cryptofuzz/)
+  fuzzes the latest commit for ~2 hours. It is guided by branch coverage plus
+  algorithm, length-bucket and block-boundary features, and checks every digest,
+  KDF and Argon2 result against Node/OpenSSL and independent implementations.
+  The corpus persists between runs; failures are saved as replayable reproducers.
+  The fuzzer is itself mutation-tested: it caught 34/34 deliberately injected defect
+  classes in noble-hashes
+- **Property-based tests:** seeded random inputs biased towards block-boundary lengths,
+  plus a stateful model that interleaves `update` / `clone` / `cloneInto` / `xof` /
+  `digestInto` / `destroy` and compares against one-shot hashing
+- **Cross-checks:** outputs are compared against `node:crypto` (including Argon2 via
+  `argon2Sync`) and against independent pure-JS oracles for HKDF, PBKDF2 and ESKDF
+- **Misuse & hardening:** detached buffers, prototype pollution, aliased output buffers,
+  invalid options, use after `destroy`
+- **Algebraic invariants:** e.g. cSHAKE with empty N/S equals SHAKE, HopMAC == KT(KT(...))
+- **Sync/async parity:** every async KDF must produce the same bytes as its sync version
 
-Australian ASD prohibits SHA256 and similar hashes [after 2030](https://www.cyber.gov.au/resources-business-and-government/essential-cyber-security/ism/cyber-security-guidelines/guidelines-cryptography).
+Additional suites (`slow`, `dos`, `acvp`, `kdf` also run daily in CI):
 
-## Upgrading
-
-Supported node.js versions:
-
-- v2: v20.19+ (ESM-only)
-- v1: v14.21+ (ESM & CJS)
-
-v2.0 changelog:
-
-- The package is now ESM-only. ESM can finally be loaded from common.js on node v20.19+
-- `.js` extension must be used for all modules
-    - Old: `@noble/hashes/sha3`
-    - New: `@noble/hashes/sha3.js`
-    - This simplifies working in browsers natively without transpilers
-- Only allow Uint8Array as hash inputs, prohibit `string`
-    - Strict validation checks improve security
-    - To replicate previous behavior, use `utils.utf8ToBytes`
-- Rename / remove some modules for consistency. Previously, sha384 resided in sha512, which was weird
-    - `sha256`, `sha512` => `sha2.js` (consistent with `sha3.js`)
-    - `blake2b`, `blake2s` => `blake2.js` (consistent with `blake3.js`, `blake1.js`)
-    - `ripemd160`, `sha1`, `md5` => `legacy.js` (all low-security hashes are there)
-    - `_assert` => `utils.js`
-    - `crypto` internal module got removed: use built-in WebCrypto instead
-- Improve typescript types & option autocomplete
-- Bump compilation target from es2020 to es2022
-
-## Contributing & testing
-
-`npm install && npm run build && npm test` will build the code and run tests.
-
-There are **additional** slow suites: timing-based DoS tests `npm run test:dos`,
-multi-hour large-input tests `npm run test:slow`, ACVP LDT vectors `npm run test:acvp`,
-and memory-intensive KDF tests `npm run test:ultra`. The 9–17GiB scrypt cases require an
-explicitly provisioned machine and run separately with `npm run test:ultra:scrypt`.
+- `npm run test:diff` - differential fuzzing against `2.2.0`, the last release before
+  loop unrolling (`DIFF_RUNS`, `DIFF_SEED` to fuzz longer or reproduce)
+- `npm run test:dos` - timing-based checks that cost grows linearly with input size
+- `npm run test:slow` - multi-hour large-input tests (1GB NIST, 16GB partial updates)
+- `npm run test:acvp` - full ACVP large-data (LDT) vectors
+- `npm run test:kdf` - long-running KDF cases
+- `npm run test:ultra` - RAM-intensive KDF tests
+- `npm run test:ultra:scrypt` - 9–17GB scrypt cases; needs an explicitly provisioned machine
 
 `test/misc` contains generators for optimized Argon2, BLAKE1, BLAKE2, BLAKE3, legacy SHA-1/MD5,
 SHA2, SHA3, and scrypt cores, plus misc helper scripts.
-
-Some hashes are outside of scope of the library:
-- [Pedersen in micro-zk-proofs](https://github.com/paulmillr/micro-zk-proofs/blob/1ed5ce1253583b2e540eef7f3477fb52bf5344ff/src/pedersen.ts)
-- [Poseidon in noble-curves](https://github.com/paulmillr/noble-curves/blob/3d124dd3ecec8b6634cc0b2ba1c183aded5304f9/src/abstract/poseidon.ts)
-- [Poly1305 & GHash in noble-ciphers](https://github.com/paulmillr/noble-ciphers)
-
-See [paulmillr.com/noble](https://paulmillr.com/noble/) for useful resources, articles, documentation and demos related to the library.
 
 ## Speed
 
