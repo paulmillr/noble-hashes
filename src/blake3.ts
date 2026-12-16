@@ -60,7 +60,7 @@ function b3Compress(
   flags: number,
   full: boolean
 ) {
-  offset |= 0; t0 |= 0; t1 |= 0; blockLen |= 0; flags |= 0;
+  t0 |= 0; t1 |= 0; blockLen |= 0; flags |= 0;
   let v0 = cv[0] | 0, v1 = cv[1] | 0, v2 = cv[2] | 0, v3 = cv[3] | 0;
   let v4 = cv[4] | 0, v5 = cv[5] | 0, v6 = cv[6] | 0, v7 = cv[7] | 0;
   let v8 = 1779033703, v9 = -1150833019, v10 = 1013904242, v11 = -1521486534;

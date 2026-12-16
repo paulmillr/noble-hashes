@@ -317,8 +317,8 @@ const BUF_160 = /* @__PURE__ */ new Int32Array(/* @__PURE__ */ new ArrayBuffer(6
 // Short ordinary one-shot calls use disjoint scratch (two padded blocks plus chaining state) so
 // reentry through the exported stateful class cannot overwrite either live schedule. Exotic
 // inputs stay on the stateful path.
-const RIPEMD160_ONE_SHOT_W = /* @__PURE__ */ new Int32Array(32);
-const RIPEMD160_ONE_SHOT_S = /* @__PURE__ */ new Int32Array(/* @__PURE__ */ new ArrayBuffer(20));
+const RIPEMD160_W1 = /* @__PURE__ */ new Int32Array(32);
+const RIPEMD160_S1 = /* @__PURE__ */ new Int32Array(/* @__PURE__ */ new ArrayBuffer(20));
 // Initial RIPEMD-160 chaining value h0..h4.
 const RIPEMD160_IV = /* @__PURE__ */ Int32Array.from([
   0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0,
@@ -535,13 +535,13 @@ function ripemd160OneShotCore(
 
 function ripemd160HashOneShot(input: Uint8Array, len: number): Uint8Array<ArrayBuffer> {
   try {
-    return ripemd160OneShotCore(input, len, RIPEMD160_ONE_SHOT_W, RIPEMD160_ONE_SHOT_S);
+    return ripemd160OneShotCore(input, len, RIPEMD160_W1, RIPEMD160_S1);
   } finally {
     // Avoid a dynamically dispatched fill() while scratch is leased: indexed writes on this
     // private typed array cannot invoke user code or reenter hashing.
     const used = len > 55 ? 32 : 16;
-    for (let i = 0; i < used; i++) RIPEMD160_ONE_SHOT_W[i] = 0;
-    for (let i = 0; i < 5; i++) RIPEMD160_ONE_SHOT_S[i] = 0;
+    for (let i = 0; i < used; i++) RIPEMD160_W1[i] = 0;
+    for (let i = 0; i < 5; i++) RIPEMD160_S1[i] = 0;
   }
 }
 /**

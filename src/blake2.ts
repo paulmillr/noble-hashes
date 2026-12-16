@@ -9,7 +9,7 @@ import { SHA256_IV } from './_md.ts';
 import {
   _createHasher, _wrapShortHash, abytes, aexists, anumber, aoutput,
   checkOpts,
-  clean, copyBytes,
+  clean, copyBytes, isLE,
   swap32IfBE, swap8IfBE,
   u32,
   type CHash,
@@ -128,15 +128,14 @@ export abstract class _BLAKE2<
       }
       const take = Math.min(blockLen - this.pos, len - pos);
       const dataOffset = offset + pos;
-      // Zero-copy only for full, 4-byte-aligned, non-final blocks.
-      if (take === blockLen && !(dataOffset % 4) && pos + take < len) {
+      // Zero-copy only on LE for full, 4-byte-aligned, non-final blocks:
+      // on BE, byte-swapping a view over `data.buffer` would mutate caller/shared memory in place.
+      if (isLE && take === blockLen && !(dataOffset % 4) && pos + take < len) {
         const data32 = new this.words(buf, dataOffset, Math.floor((len - pos) / 4));
-        swapWordsIfBE(data32);
         for (let pos32 = 0; pos + blockLen < len; pos32 += buffer32.length, pos += blockLen) {
           this.length += blockLen;
           this.compress(data32, pos32, false);
         }
-        swapWordsIfBE(data32);
         continue;
       }
       // When the whole input is buffered in one go (common for short messages), passing `data`

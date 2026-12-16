@@ -1424,6 +1424,24 @@ describe('noble-hashes only', () => {
       }
     );
   });
+  it('BLAKE3 compress preserves full-width word offsets past 2^31 words', () => {
+    const block = Int32Array.from({ length: 16 }, (_, i) => (i + 1) * 0x11111111);
+    const bigOffset = 2 ** 31; // 8 GiB byte offset => 2^31 word offset
+    const synthetic: any = new Proxy(block, {
+      get(_target, prop) {
+        if (typeof prop === 'string') {
+          const idx = Number(prop);
+          if (idx >= bigOffset && idx < bigOffset + 16) return block[idx - bigOffset];
+        }
+        return undefined;
+      },
+    });
+    const expected: any = new _BLAKE3();
+    const actual: any = new _BLAKE3();
+    expected.compress(block, 0, false);
+    actual.compress(synthetic, bigOffset, false);
+    eql(actual.digest(), expected.digest());
+  });
 });
 
 it.runWhen(import.meta.url);
