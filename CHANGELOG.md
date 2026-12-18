@@ -1,5 +1,15 @@
 # Changelog for noble-hashes
 
+## 2.5.1 (2026-12-18)
+
+- blake2, blake3: don't mutate input on big-endian; fix blake3 for offsets > 8 GiB
+- quality improvements:
+    - blake2: proper error for `null` key
+    - sha3: export internal `_keccakP1600BI` for deps
+    - webcrypto: pass explicit HMAC key length to `importKey`
+    - md5: hardcode constants instead of `Math.sin`
+- Add differential and property-based tests
+
 ## 2.5.0 (2026-12-06)
 
 Massive speed-up of all algorithms: up to 1GiB blake3!
