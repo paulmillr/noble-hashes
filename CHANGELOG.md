@@ -2,7 +2,8 @@
 
 ## 2.5.1 (2026-12-18)
 
-- blake2, blake3: don't mutate input on big-endian; fix blake3 for offsets > 8 GiB
+- blake2, blake3: don't mutate input on big-endian
+- blake3: fix incorrect hashes in v2.5.0 when passing at least 8 GiB + 65 bytes to a single blake3() or .update() call. Streaming with smaller updates was unaffected. Such large arrays aren't supported on most platforms.
 - quality improvements:
     - blake2: proper error for `null` key
     - sha3: export internal `_keccakP1600BI` for deps
